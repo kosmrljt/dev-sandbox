@@ -7,7 +7,7 @@
 #                         For a binary already there the type is kept unless --retype.
 #                         --live: also settings.ghidra_live = true and .mcp.json (Ghidra
 #                         MCP). A new project starts live when DECOMPILE_GHIDRA_LIVE=1.
-#   re status             binaries, settings, active plan phase and next steps
+#   re status             binaries, settings and next steps
 #   re use <id>           make <id> the current binary
 #   re get <key> [default]    read a value, e.g.  re get settings.lang_docs sl
 #   re set <key> <value>      change a value (checked), e.g.  re set settings.ghidra_live true
@@ -244,8 +244,8 @@ cmd_status() {
         printf '  %-17s %s\n' "$k" "${l:-(the language you write in)}"
     done
     printf '  %-17s %s\n' ghidra_live "$(q '.settings.ghidra_live')" | sed 's/ null$/ false/'
-    local phase; phase="$(ls -d plan/[0-9]*/ 2>/dev/null | sort | tail -n1 || true)"
-    if [[ -n "$phase" ]]; then echo "plan"; printf '  active phase      %s\n' "${phase%/}"; fi
+    # plan/ is kept by a separate planning skill; re only says that it is there
+    if [[ -d plan ]]; then echo "plan"; echo "  plan/ present (kept by a planning skill, not by re)"; fi
     echo "next"
     local any=0
     for id in $ids; do

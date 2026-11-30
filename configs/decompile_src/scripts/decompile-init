@@ -87,9 +87,9 @@ except ValueError as e:
 tpl = json.load(open(src, encoding="utf-8"))["permissions"]
 n = 0
 for kind in ("allow", "ask"):
-    have = cur.setdefault("permissions", {}).setdefault(kind, [])
-    new = [a for a in tpl.get(kind, []) if a not in have]
-    have.extend(new)
+    new = [a for a in tpl.get(kind, []) if a not in cur.get("permissions", {}).get(kind, [])]
+    if new:
+        cur.setdefault("permissions", {}).setdefault(kind, []).extend(new)
     n += len(new)
 if n:
     with open(dst, "w", encoding="utf-8") as f:
@@ -101,6 +101,34 @@ else:
 PY
 }
 [[ "$MIGRATE" == 1 ]] && add_perms "$INIT/claude-settings.json" "permissions of this version"
+
+# Permissions an older version added and this one no longer wants (exact
+# strings, so rules the user wrote themselves are never touched).
+# Edit(plan/**): plan/ belongs to a separate planning skill, which changes it
+# only through its own command. (The ask rule Edit(plan/**/plan.md) stays: it
+# allows nothing, it only asks.)
+DROPPED_ALLOW=("Edit(plan/**)")
+if [[ -f "$TARGET/.claude/settings.json" ]]; then
+    python3 - "$TARGET/.claude/settings.json" "$MIGRATE" "${DROPPED_ALLOW[@]}" <<'PY' || echo "! .claude/settings.json: could not check old permissions (see above)"
+import json, sys
+dst, migrate, drop = sys.argv[1], sys.argv[2] == "1", sys.argv[3:]
+try:
+    cur = json.load(open(dst, encoding="utf-8"))
+except ValueError as e:
+    sys.exit("  %s is not valid JSON (%s); left unchanged" % (dst, e))
+allow = cur.get("permissions", {}).get("allow", [])
+found = [a for a in drop if a in allow]
+if found and migrate:
+    cur["permissions"]["allow"] = [a for a in allow if a not in found]
+    with open(dst, "w", encoding="utf-8") as f:
+        json.dump(cur, f, indent=2)
+        f.write("\n")
+    print("- .claude/settings.json: removed %s (no longer part of this version)" % ", ".join(found))
+elif found:
+    print("NOTE: .claude/settings.json allows %s, which this version no longer wants;" % ", ".join(found))
+    print("      decompile-init --migrate removes it")
+PY
+fi
 
 if [[ "$WANT_MCP" == 1 ]]; then
     put "$INIT/.mcp.json" .mcp.json
@@ -149,7 +177,10 @@ done
 # version still has the old folder, so both would show up in the / menu.
 # re-code and re-port ship in init/skills/: they must not be listed here, or
 # --migrate would move them to .claude/old/ right after installing them.
-RENAMED=(archmap:re-map archdoc:re-doc explain:re-explain)
+# re-plan: planning moved to a separate skill (e.g. pplan, ~/.claude/skills);
+# --migrate moves the old project copy to .claude/old/. An existing plan/ stays
+# where it is (pplan reads plan/ and can import a re-plan plan, its GUIDE s. 13).
+RENAMED=(archmap:re-map archdoc:re-doc explain:re-explain re-plan:)
 stale=()
 for pair in "${RENAMED[@]}"; do
     old="${pair%%:*}"; new="${pair##*:}"
@@ -212,6 +243,11 @@ if [[ "$MIGRATE" == 1 ]] && compgen -G "$TARGET/review/*.md" >/dev/null; then
     else
         echo "  review/*.md: re init <binary> moves these cards into review/<id>/"
     fi
+fi
+# A plan/ from the old /re-plan stays; only a planning skill reads it now.
+if [[ "$MIGRATE" == 1 && -d "$TARGET/plan" ]]; then
+    echo "  plan/ kept: this version does not read it; a planning skill does"
+    echo "  (e.g. pplan, which can import a plan made with /re-plan)"
 fi
 if (( old_project )); then
     echo

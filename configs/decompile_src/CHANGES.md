@@ -201,3 +201,64 @@ scripts stop with that instruction instead of starting an empty project.
   `GHIDRA_MCP_REF` are ready, without values).
 - Untested with real Ghidra: the new export fields (`cstring?`, `asm.json`)
   on a large binary, the page checking with Chromium.
+
+---
+
+## 7. After the review round (2026-11-16 to 2026-11-30)
+
+### 2026-11-16: the new image checked in use
+- Walkthrough template: several "Check yourself" questions in one step are now
+  separate blocks; they ran together (found on a screenshot, not visible in jsdom).
+- Page checking tested: `chromium-headless` (Chromium 156) and Playwright 1.64.1
+  with the system `headless_shell` open a page, click through steps and widgets,
+  take a screenshot per step; jsdom works through `NODE_PATH`.
+- Image (Dockerfile, outside `/opt/ctx`): `tini` as PID 1, so finished child
+  processes (e.g. of `chromium-headless`) do not stay as zombies.
+
+### 2026-11-19
+- `docs/GUIDE.md`: "Authorized use only" notice at the top.
+
+### 2026-11-30: planning moved out of this setup
+Plans are kept by a separate, generic planning skill (e.g. pplan: `plan/`, task
+references like `02/B`, its own session-start hook and rules).
+- `/re-plan` removed; `decompile-init --migrate` moves an old project copy to
+  `.claude/old/`, an existing `plan/` stays (pplan can import a re-plan plan).
+- `CLAUDE.md`: no plan reading at session start; `plan/` belongs to the planning
+  skill; LOG.md still names the plan task (`02/B`).
+- `re status` shows no plan phase; `claude-settings.json` no longer allows
+  `Edit(plan/**)` (the planning skill changes tasks only through its command).
+  `--migrate` only adds permissions: remove `Edit(plan/**)` by hand in existing
+  projects.
+- `/re-explain`, `/re-walkthrough`: file names are `NNN-slug`; work for a plan
+  task is marked `Plan task: 02/B` in the header and in LOG.md.
+
+### 2026-11-30: after a review of the planning change
+- `decompile-init --migrate` now removes the allow rule `Edit(plan/**)` (exact
+  string only; rules the user wrote stay). Without `--migrate` it prints a note
+  when the rule is there. This replaces "remove `Edit(plan/**)` by hand" above.
+  The ask rule `Edit(plan/**/plan.md)` stays in old projects: it only asks.
+- An old `plan/` is no longer silent: `re status` shows "plan/ present (kept by
+  a planning skill, not by re)", and `--migrate` says that `plan/` was kept and
+  that a planning skill (e.g. pplan) can import it.
+- `claude-settings.json`: the empty `"ask": []` is gone; `--migrate` no longer
+  adds an empty `ask` list to a project's settings.
+- `docs/GUIDE.md`: `re status` line without "plan phase"; `init/CLAUDE.md`:
+  last paragraph wrapped like the rest.
+
+### Superseded above
+Since 2026-11-30 these statements in sections 1-5 no longer hold:
+- Core Principles: "structured plans" among the advanced features.
+- Layout table: `plan/NN-<phase>/` as part of the project.
+- Note under the layout: Claude asks before changing "your project plan" (that
+  is now the planning skill's rule).
+- `re status` "current plan phase".
+- Session continuity: Claude reads "any active plan" at the start.
+- Fewer confirmation prompts: `plan/**` among the files edited without asking.
+- Skills: `/re-plan` (new).
+- Note under Skills: names like `003-02B-header`; now `NNN-slug`, the task in
+  the header (`Plan task: 02/B`).
+
+### Still open
+- Pinned versions: unchanged (see section 6).
+- Untested with real Ghidra: the new export fields (`cstring?`, `asm.json`) on a
+  large binary. (Page checking with Chromium: done, see 2026-11-16.)

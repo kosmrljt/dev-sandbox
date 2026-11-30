@@ -62,7 +62,7 @@ Working knowledge (what the research produces)
     NOTES.md           yours: purpose, what you know, agreements on scope
     LOG.md             Claude's: a few lines per session
     review/<id>/       one card per function, with evidence
-    plan/              only when you work to a plan
+    plan/              only when you work to a plan (separate planning skill)
 
 Results (made from the knowledge)
 
@@ -79,7 +79,6 @@ Who writes what
                        Claude changes only after asking.
     review/, LOG.md    Claude, without asking. "My notes" in a card is yours and
                        wins over Claude's reading.
-    plan.md            Claude proposes in the conversation, you confirm.
     docs/              the skills, when you ask.
 
 Claude asks in the conversation, not through approval prompts (in the
@@ -109,21 +108,14 @@ How work usually goes
   2. Ask for a document when you want to keep something: "write up the
      architecture", "check that precisely", "show me step by step" (section 5).
   3. A plan only for a larger goal over several sessions: "let's plan this".
-
-Working to a plan (/re-plan)
-
-    plan/01-overview/plan.md, B-modules.md
-    plan/02-file-format/plan.md, A-open-file.md, B-header.md   <- active (last)
-
-A phase is a folder; a new one starts when the goal changes. Tasks are A, B,
-C with title, description and status (todo, active, done, dropped); letters
-are never reused, tasks never deleted. Details of a task go into its own file.
-Work done for a task is marked with its reference (02/B) in LOG.md and in the
-names of explanations made for it. Claude never starts a plan on its own.
+     Planning is not part of this setup; use a separate planning skill (for
+     example pplan, which keeps the plan in plan/). Work done for a task of the
+     plan is marked with its reference (02/B) in LOG.md and in the header of
+     explanations and walkthroughs made for it.
 
 Names of explanations: files in docs/explain/ and docs/walkthrough/ start
-with a number in the order they were made (001-overview, 002-02B-header,
-003-startup); the task reference follows only when made for a task.
+with a number in the order they were made (001-overview, 002-header,
+003-startup).
 
 
 3  Kinds of files
@@ -150,7 +142,7 @@ Commands that take [id] use the current binary when it is left out; a path
 works too. --help on each.
 
     re init <binary> [--id ID] [--no-export] [--retype]
-    re status                    binaries, settings, plan phase, next steps
+    re status                    binaries, settings, next steps
     re use <id>                  make <id> current
     re get <key> / re set <key> <value>
                                  e.g. re set settings.lang_docs sl   ("" = default)
@@ -196,7 +188,6 @@ result; Claude uses one when you ask for it. Type / to see them.
     /re-walkthrough    step by step, visual, or a demo     docs/walkthrough/NNN-...
     /re-spec           what a feature does, without        docs/spec/<feature>.md
                        references to the code
-    /re-plan           the research plan                   plan/NN-<phase>/
     /re-code           one function as readable C, as a    review/<id>/<name>.md
                        card (--depth N: its callees too)
     /re-port           a feature as Python, compared with  reimpl/<feature>.py
@@ -278,10 +269,10 @@ never on the host.
     re use core                    # optional
 
 All binaries share the Ghidra project (one program each, named by id); each
-has its export and cards (review/<id>/); docs/ and plan/ describe the whole
+has its export and cards (review/<id>/); docs/ describes the whole
 program. Claude names the binary in every command. If you switch current
 yourself, tell Claude or start it again; a new session reads decompile.yaml,
-NOTES.md, LOG.md and the plan. Calls into another binary appear as imports
+NOTES.md and LOG.md. Calls into another binary appear as imports
 (CORE.DLL::Calculate, or Ordinal_17); Claude follows them with outq sql.
 
 

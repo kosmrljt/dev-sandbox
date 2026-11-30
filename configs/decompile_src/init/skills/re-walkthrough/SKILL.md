@@ -13,10 +13,9 @@ Arguments: `$ARGUMENTS` (the topic; `--lang` sets the language, default:
 
 Every walkthrough gets the next free 3-digit number in `docs/walkthrough/`, so
 the files sort in the order they were made: `docs/walkthrough/<NNN>-<topic-slug>`.
-Only when the walkthrough is made for a task of the plan, as part of the planned
-research, add the task reference after the number: `003-02B-file-header`
-(phase 02, task B), and link it from that task's detail file. Outside the plan:
-no reference. The slug is in the walkthrough's language.
+The slug is in the walkthrough's language. When it is made for a task of the
+project plan, say so in its subtitle (`Plan task: 02/B`) and name the task in
+LOG.md.
 
 A walkthrough is for understanding. It is a presentation of what is known, not
 a place where knowledge is kept: the user may delete it and ask for a new one.

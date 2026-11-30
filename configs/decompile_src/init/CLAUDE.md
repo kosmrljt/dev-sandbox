@@ -6,9 +6,7 @@ depth their purpose needs.
 ## Start of a session
 
 1. Read decompile.yaml (its comments explain each key), NOTES.md and the last
-   entries of LOG.md. If plan/ exists, read plan.md of the last phase (highest
-   number) and say in one line where the research stands; for anything about
-   the plan use /re-plan.
+   entries of LOG.md, and say in one line where the research stands.
 2. If decompile.yaml is missing, ask for the binary and run `re init <path>`.
 
 ## Project layout
@@ -24,7 +22,7 @@ depth their purpose needs.
 | NOTES.md | the user's purpose, knowledge and agreements on scope | the user; you only after asking |
 | LOG.md | a few lines per session: what was looked at, which cards, what is open | you |
 | review/<id>/ | one card per function of that binary (source of truth) | you; "My notes" = user |
-| plan/NN-<phase>/ | research plan, only when the user wants one | /re-plan |
+| plan/ | the project plan, only when the user wants one; kept by a separate planning skill (e.g. pplan), not by this setup | that skill |
 | docs/ | results: ARCHITECTURE.md, map/, explain/, spec/, walkthrough/ | skills, you |
 | reimpl/ | Python versions of features with their comparison tests (README.md lists them) | /re-port |
 
@@ -36,10 +34,10 @@ holds the only copy of a finding.
 ## Ask before you change these
 
 Ask in the conversation and wait for the answer before you change NOTES.md, a
-setting, `current` or a binary's `type` in decompile.yaml, the goal or the tasks
-of a plan, or tools/queries.sql. An approval prompt from Claude Code does not
-replace the question: it may not appear. Cards, LOG.md, work/ and task detail
-files you write without asking.
+setting, `current` or a binary's `type` in decompile.yaml, or tools/queries.sql.
+An approval prompt from Claude Code does not replace the question: it may not
+appear. Cards, LOG.md and work/ you write without asking. A plan in plan/ follows
+the rules of the planning skill that keeps it.
 
 ## Environment
 
@@ -114,8 +112,8 @@ files you write without asking.
    change what you do; one or two questions at a time.
 4. At the end: update cards for functions where you found something with
    evidence, and write what is only likely as [H]; all at once, named in one
-   line. Add a few lines to LOG.md (date, what, cards, open; the plan task, e.g.
-   02/B, when the work was for one).
+   line. Add a few lines to LOG.md (date, what, cards, open; when the work was
+   for a task of the project plan, its reference, e.g. 02/B).
 
 Card review/<id>/<name>.md (characters other than letters, digits, . _ -
 replaced by _):
@@ -146,7 +144,8 @@ Afterwards record the names and their evidence in the cards.
 ## Skills
 
 Default is an answer in the chat. Use a skill only when the user wants a
-document, a map, a verification, a walkthrough, a specification, a plan,
-readable code for a function or a Python version of a feature:
-/re-doc, /re-map, /re-explain, /re-walkthrough, /re-spec, /re-plan, /re-code,
-/re-port. When a lasting document would clearly help, offer it in one line.
+document, a map, a verification, a walkthrough, a specification, readable
+code for a function or a Python version of a feature:
+/re-doc, /re-map, /re-explain, /re-walkthrough, /re-spec, /re-code, /re-port.
+Planning is not part of this setup: a separate planning skill does it. When a
+lasting document would clearly help, offer it in one line.

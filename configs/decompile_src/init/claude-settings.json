@@ -17,11 +17,7 @@
       "Bash(mdview *)",
       "Edit(review/**)",
       "Edit(work/**)",
-      "Edit(LOG.md)",
-      "Edit(plan/**)"
-    ],
-    "ask": [
-      "Edit(plan/**/plan.md)"
+      "Edit(LOG.md)"
     ]
   }
 }

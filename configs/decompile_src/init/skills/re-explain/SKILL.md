@@ -78,10 +78,9 @@ the header counts say so. Do not report to the user before the review is merged.
 ## Step 4 - Write docs/explain/<NNN>-<topic-slug>.md in exactly this structure
 
 File name: `<NNN>` is the next free 3-digit number in docs/explain/ (order of
-writing). Only when this is made for a task of the plan, as part of the planned
-research, add the task reference after the number: `004-02B-header-checksum.md`
-(phase 02, task B), and link the file from that task's detail file. Outside the
-plan: no reference.
+writing). When it is made for a task of the project plan, add a line
+`Plan task: 02/B` under the `Binary:` line and name the task in LOG.md; the
+planning skill decides how the task links to it.
 
 ~~~markdown
 # How <topic> works
