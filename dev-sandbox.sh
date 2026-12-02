@@ -1724,12 +1724,7 @@ do_profiles() {
         echo -e "  ${CYAN}${p}${NC}${marker}"
         echo -e "    ${desc}"
         echo -e "    Image: ${img_status}"
-
-        local agents=()
-        get_profile_array_ref "$p" AGENTS agents
-        if [[ ${#agents[@]} -gt 0 ]] && [[ -n "${agents[0]:-}" ]]; then
-            echo "    Agents: ${#agents[@]}"
-        fi
+        
         echo ""
     done
 
