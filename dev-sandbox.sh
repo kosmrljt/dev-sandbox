@@ -210,13 +210,25 @@ if [ -n "${SANDBOX_PROJECT_DIR:-}" ] && [ -f "${SANDBOX_PROJECT_DIR}/.dev-sandbo
     source "${SANDBOX_PROJECT_DIR}/.dev-sandbox/bashrc"
 fi
 '
-    'tmux.conf|# Minimal status bar
+    'tmux.conf|# --- Minimal status bar ---
 set -g status-style "bg=default,fg=colour8"
 set -g status-left "#[fg=colour4]#S "
 set -g status-right "#[fg=colour8]%H:%M"
 set -g status-left-length 20
 setw -g window-status-current-style "fg=colour2"
 setw -g window-status-style "fg=colour8"
+# --- Mouse support, scrollback history & numbering ---
+set -g mouse on
+set -g history-limit 50000
+set -g base-index 1
+setw -g pane-base-index 1
+set -g renumber-windows on
+# --- Responsiveness & 24-bit TrueColor ---
+set -sg escape-time 10
+set -g default-terminal "tmux-256color"
+set -ag terminal-overrides ",xterm-256color:RGB"
+# --- Open a floating terminal popup with Ctrl + b + p
+bind p display-popup -E -w 80% -h 80%
 '
 )
 
@@ -1719,6 +1731,19 @@ do_profiles() {
             echo "    Agents: ${#agents[@]}"
         fi
         echo ""
+    done
+
+    # Profiles in ~/.dev-sandbox/*.sh|*.conf not yet loaded (read as text, not sourced)
+    local f line name header=""
+    for f in "${SANDBOX_BASE}"/*.sh "${SANDBOX_BASE}"/*.conf; do
+        [[ -f "$f" ]] || continue
+        while IFS= read -r line; do
+            [[ "$line" =~ ^PROFILE_([A-Za-z0-9]+)_DESCRIPTION= ]] || continue
+            name="${BASH_REMATCH[1]}"
+            [[ " ${ALL_PROFILES[*]} " == *" ${name} "* ]] && continue
+            [[ -n "$header" ]] || { header=1; info "Config profiles:"; echo ""; }
+            echo -e "  ${CYAN}${name}${NC}"
+        done < "$f"
     done
 }
 
