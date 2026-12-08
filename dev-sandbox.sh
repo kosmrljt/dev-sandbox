@@ -143,10 +143,15 @@ BASE_DNF_PACKAGES=(
 
 # ── Base image external tools (binary, not from DNF) ──
 BASE_EXTERNAL_TOOLS=(
-    # DuckDB — SQL analytics on local files
-    'DUCK_ARCH=$(uname -m | sed "s/x86_64/amd64/;s/aarch64/aarch64/") &&
-     curl -L "https://github.com/duckdb/duckdb/releases/latest/download/duckdb_cli-linux-${DUCK_ARCH}.zip" -o "duckdb.zip"
-     && unzip duckdb.zip -d /usr/local/bin && rm duckdb.zip && chmod +x /usr/local/bin/duckdb'
+    # DuckDB — SQL analytics on local files (pinned; v2 ships .tar.gz)
+    'DUCK_VER=v2.0.1
+     && DUCK_ARCH=$(uname -m | sed "s/x86_64/amd64/;s/aarch64/arm64/")
+     && TMP=$(mktemp -d)
+     && curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCK_VER}/duckdb-cli-linux-${DUCK_ARCH}.tar.gz" -o "$TMP/duckdb.tar.gz"
+     && tar -xzf "$TMP/duckdb.tar.gz" -C "$TMP"
+     && install -m 0755 "$(find "$TMP" -type f -name duckdb | head -n1)" /usr/local/bin/duckdb
+     && rm -rf "$TMP"
+     && duckdb --version'
 
     # Bun — fast JS/TS runtime
     'curl -fsSL https://bun.sh/install | bash
