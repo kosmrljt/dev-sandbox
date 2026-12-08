@@ -1583,6 +1583,7 @@ do_run() {
         "${profile_args[@]}" \
         --security-opt label=disable \
         --security-opt apparmor=unconfined \
+        --user root \
         --userns keep-id \
         -v "${project_dir}:${mount_point}" \
         -v "${vol_pip}:/home/dev/.local" \
