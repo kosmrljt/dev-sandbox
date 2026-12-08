@@ -398,11 +398,10 @@ mkdir -p "/home/${U}/.vnc"
 mkdir -p "/home/${U}/.config/xfce4/xfconf/xfce-perchannel-xml"
 mkdir -p "/home/${U}/.config/autostart"
 
-# Generate VNC password file if it does not exist yet
-if [ ! -f "/home/${U}/.vnc/passwd" ]; then
-    echo "${SANDBOX_VNC_PASS:-sandbox}" | vncpasswd -f > "/home/${U}/.vnc/passwd"
-    chmod 600 "/home/${U}/.vnc/passwd"
-fi
+# VNC password: SANDBOX_VNC_PASS if set (e.g. --env SANDBOX_VNC_PASS=…),
+# otherwise "sandbox" (port is published on 127.0.0.1 only). Max. 8 characters.
+# Written as dev: ~/.vnc is a dev volume (never let root follow a symlink there).
+echo "${SANDBOX_VNC_PASS:-sandbox}" | vncpasswd -f | runuser -u "${U}" -- sh -c "cat > \"/home/${U}/.vnc/passwd\" && chmod 600 \"/home/${U}/.vnc/passwd\""
 
 # 3. Disable compositing and enable outline dragging/resizing directly via XML
 # Note: Using <<"XML" instead of single quotes so we do not break the outer single-quoted variable!
@@ -467,8 +466,11 @@ chmod +x "/home/${U}/.vnc/xstartup"
 chown -R "${U}:${U}" "/home/${U}/.vnc" "/home/${U}/.config" "/home/${U}/.Xauthority"
 
 # Launch TigerVNC and silence the deprecated wrapper warning + stdout noise
-su - "${U}" -c "vncserver :1 -geometry 1920x1080 -depth 24 -localhost no >/dev/null 2>&1"
-echo "VNC server started on :5901 (connect 127.0.0.1:5901)"
+if su - "${U}" -c "vncserver :1 -geometry 1920x1080 -depth 24 -localhost no >/dev/null 2>&1"; then
+    echo "▶ VNC server started on :5901 (connect 127.0.0.1:5901)"
+else
+    echo "⚠ VNC server failed to start — see ~/.vnc/*.log"
+fi
 
 '
 
@@ -618,9 +620,9 @@ scaffold_base() {
     local external_runs=""
     for tool in "${BASE_EXTERNAL_TOOLS[@]}"; do
         local clean
-        clean=$(echo "$tool" | sed 's/#.*//g' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        clean=$(echo "$tool" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
         if [ -n "$clean" ]; then
-            external_runs="${external_runs}RUN echo \"▶ Installing external tool ...\" && ${clean}
+            external_runs="${external_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing external tool ...\" && ${clean}
 "
         fi
     done
@@ -701,9 +703,9 @@ generate_profile_dockerfile() {
     local tools_runs=""
     for tool in "${extra_tools[@]}"; do
         local clean
-        clean=$(echo "$tool" | sed 's/#.*//g' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        clean=$(echo "$tool" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
         if [ -n "$clean" ]; then
-            tools_runs="${tools_runs}RUN echo \"▶ Installing tool ...\" && ${clean}
+            tools_runs="${tools_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing tool ...\" && ${clean}
 "
         fi
     done
@@ -713,9 +715,9 @@ generate_profile_dockerfile() {
     local agent_runs=""
     for agent in "${agents[@]}"; do
         local clean
-        clean=$(echo "$agent" | sed 's/#.*//g' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        clean=$(echo "$agent" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
         if [ -n "$clean" ]; then
-            agent_runs="${agent_runs}RUN echo \"▶ Installing agent ...\" && ${clean}
+            agent_runs="${agent_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing agent ...\" && ${clean}
 "
         fi
     done
@@ -760,13 +762,9 @@ generate_entrypoint() {
             local wname="${entry%%|*}"
             local wbody="${entry#*|}"
             wrapper_init_block="${wrapper_init_block}
-        if [ ! -f \"\${ROOTCONF}/wrappers/${wname}\" ]; then
-            cat > \"\${ROOTCONF}/wrappers/${wname}\" << 'WRAPEOF'
+    managed_write \"\${ROOTCONF}/wrappers/${wname}\" 0755 << 'WRAPEOF'
 ${wbody}
-WRAPEOF
-            chmod +x \"\${ROOTCONF}/wrappers/${wname}\"
-            echo \"▶ Generated wrapper: ${wname}\"
-        fi"
+WRAPEOF"
         fi
     done
 
@@ -777,23 +775,19 @@ WRAPEOF
     local agent_cmds=""
     for a in "${agents[@]}"; do
         local clean
-        clean=$(echo "$a" | sed 's/#.*//g' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        clean=$(echo "$a" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
         [[ -n "$clean" ]] && agent_cmds="${agent_cmds}${clean}
 "
     done
     local agent_wrapper_block=""
     if [[ -n "$agent_cmds" ]]; then
         agent_wrapper_block="
-        if [ ! -f \"\${ROOTCONF}/wrappers/install_agent\" ]; then
-            cat > \"\${ROOTCONF}/wrappers/install_agent\" << 'IAEOF'
+    managed_write \"\${ROOTCONF}/wrappers/install_agent\" 0755 << 'IAEOF'
 #!/bin/bash
-set -e
+set -eo pipefail
 echo \"▶ Installing/updating agent(s) ...\"
 ${agent_cmds}echo \"✓ install_agent done — restart the agent if it was running.\"
-IAEOF
-            chmod +x \"\${ROOTCONF}/wrappers/install_agent\"
-            echo \"▶ Generated wrapper: install_agent\"
-        fi"
+IAEOF"
     fi
 
     local dotfiles=()
@@ -854,34 +848,51 @@ if [ "\$(id -un)" = "root" ]; then
         fi
     done
 
-    # ── 3. Root config defaults (first run) ──
+    # ── 3. Root config (managed files) ──
+    # startup.sh, wrappers and the Privoxy config are rewritten on every start,
+    # so updates reach existing volumes. Your own additions go into
+    # startup.local.sh and privoxy/config.local. A copy from an older version
+    # is kept once as *.bak.
+    managed_write() {   # managed_write PATH MODE  (content on stdin)
+        _mw_new=\$(mktemp)
+        cat > "\$_mw_new"
+        printf '\n# dev-sandbox: managed file — rewritten on every start, edits are lost\n' >> "\$_mw_new"
+        if [ -f "\$1" ] && ! grep -q '^# dev-sandbox: managed file' "\$1"; then
+            cp -p "\$1" "\$1.bak"
+            echo "▶ \$1 is now rewritten on every start — previous copy: \$(basename "\$1").bak"
+        fi
+        cat "\$_mw_new" > "\$1"
+        rm -f "\$_mw_new"
+        chmod "\$2" "\$1"
+    }
+
     mkdir -p "\${ROOTCONF}/wrappers"
 
-    # Startup hook
-    if [ ! -f "\${ROOTCONF}/startup.sh" ]; then
-        cat > "\${ROOTCONF}/startup.sh" << 'STARTUPEOF'
+    # Startup hook (your own root-start code: \${ROOTCONF}/startup.local.sh)
+    managed_write "\${ROOTCONF}/startup.sh" 0755 << 'STARTUPEOF'
 #!/bin/bash
 # Root startup hook — runs on every container start
-# Edit in rootconf volume for persistent changes
 ${startup_content}
 STARTUPEOF
-        chmod +x "\${ROOTCONF}/startup.sh"
-        echo "▶ Generated startup.sh"
-    fi
 
     # Command wrappers
 ${wrapper_init_block}
 ${agent_wrapper_block}
 
-    # ── 4. Run startup hook ──
+    # ── 4. Run startup hooks ──
     if [ -f "\${ROOTCONF}/startup.sh" ]; then
         ( set +e; source "\${ROOTCONF}/startup.sh" ) || \
             echo "⚠ startup.sh exited non-zero — continuing"
+    fi
+    if [ -f "\${ROOTCONF}/startup.local.sh" ]; then
+        ( set +e; source "\${ROOTCONF}/startup.local.sh" ) || \
+            echo "⚠ startup.local.sh exited non-zero — continuing"
     fi
 
     # Install wrappers into PATH (symlinks → edits in the volume take effect live)
     if [ -d "\${ROOTCONF}/wrappers" ]; then
         for w in "\${ROOTCONF}/wrappers/"*; do
+            case "\$w" in *.bak) continue ;; esac
             if [ -f "\$w" ]; then
                 chmod +x "\$w"
                 ln -sf "\$w" "/usr/local/bin/\$(basename "\$w")"
@@ -928,10 +939,9 @@ ${dotfiles_init_block}
         PRIVOXY_CONF="\${ROOTCONF}/privoxy"
         mkdir -p "\${PRIVOXY_CONF}"
 
-        if [ ! -f "\${PRIVOXY_CONF}/config" ]; then
-            cat > "\${PRIVOXY_CONF}/config" << 'PXYEOF'
-# Privoxy config — generated on first run
-# Edit in rootconf volume for persistent changes
+        # Managed; your own Privoxy settings go into privoxy/config.local
+        managed_write "\${PRIVOXY_CONF}/config" 0644 << 'PXYEOF'
+# Privoxy config — your own settings: config.local (appended below)
 
 listen-address  127.0.0.1:8118
 toggle  1
@@ -943,7 +953,8 @@ logdir /var/log/privoxy
 logfile privoxy.log
 debug  4096
 PXYEOF
-            echo "▶ Generated default Privoxy config"
+        if [ -f "\${PRIVOXY_CONF}/config.local" ]; then
+            cat "\${PRIVOXY_CONF}/config.local" >> "\${PRIVOXY_CONF}/config"
         fi
 
         SOCKS_DEST="\${SANDBOX_PRIVOXY_SOCKS:-host.containers.internal:1080}"
@@ -1071,6 +1082,7 @@ PXYEOF
         printf 'export PATH=%q\n' "\${PATH}"
         printf 'export CLAUDE_CONFIG_DIR=%q\n' "\${CLAUDE_CONFIG_DIR}"
         printf 'export PYTHONUSERBASE=%q\n' "\${PYTHONUSERBASE}"
+        printf 'export SANDBOX_PROJECT_DIR=%q\n' "\${PWD}"
         if [ -n "\${SANDBOX_COLOR:-}" ]; then
             printf 'export SANDBOX_COLOR=%q\n' "\${SANDBOX_COLOR}"
         fi
@@ -1461,6 +1473,14 @@ do_run() {
         # Expand ~ in path
         ssh_key="${ssh_key/#\~/$HOME}"
         if [[ -n "$ssh_key" ]] && [[ -f "$ssh_key" ]]; then
+            if grep -q 'PRIVATE KEY' "$ssh_key" 2>/dev/null; then
+                err "SSH key ${ssh_key} is a PRIVATE key — use the .pub file"
+                exit 1
+            fi
+            if command -v ssh-keygen >/dev/null 2>&1 && ! ssh-keygen -l -f "$ssh_key" >/dev/null 2>&1; then
+                err "SSH key ${ssh_key} is not a valid public key"
+                exit 1
+            fi
             ssh_flags+=(-v "${ssh_key}:/tmp/.ssh-pub-key:ro")
             env_flags+=(-e "SANDBOX_SSH_KEY=/tmp/.ssh-pub-key")
             ssh_label="${ssh_label}, key auth"
@@ -1474,6 +1494,12 @@ do_run() {
     privoxy_enabled=$(get_profile_var "$profile" RUN_PRIVOXY)
     if [[ -n "$PRIVOXY_OVERRIDE" ]]; then
         privoxy_enabled="$PRIVOXY_OVERRIDE"
+    fi
+    # "locked" blocks everything, Privoxy's upstream included (CLI conflicts
+    # are rejected earlier; this catches a profile with RUN_PRIVOXY=true)
+    if [[ "$effective_net" == "locked" && "$privoxy_enabled" == "true" ]]; then
+        warn "Network 'locked' — Privoxy disabled for this session (it could not reach its proxy)"
+        privoxy_enabled=false
     fi
     local privoxy_label="off"
     if [[ "$privoxy_enabled" == "true" ]]; then
@@ -1498,6 +1524,9 @@ do_run() {
     if [[ "$effective_net" == "filtered" ]]; then
         local allow_joined
         allow_joined=$(IFS=','; echo "${ALLOW_DESTINATIONS[*]}")
+        if [[ ${#ALLOW_DESTINATIONS[@]} -eq 0 && "$privoxy_enabled" != "true" && -z "$DNS_OVERRIDE" ]]; then
+            warn "Network 'filtered' without --allow/--allow-dns/Privoxy — nothing is allowed (same as 'locked')"
+        fi
         env_flags+=(-e "SANDBOX_FIREWALL=filtered")
         env_flags+=(-e "SANDBOX_ALLOW=${allow_joined}")
         cap_flags+=(--cap-add NET_ADMIN)
@@ -1569,8 +1598,19 @@ do_run() {
             exit 1
         fi
     else
-        # Clean up stopped container with same name (if any)
-        pcmd rm -f "${container_name}" 2>/dev/null || true
+        # Clean up a leftover container with the same name — only if it is
+        # really stopped (a failed "podman ps" must never kill a live session)
+        local old_state
+        old_state=$(pcmd container inspect --format '{{.State.Status}}' "${container_name}" 2>/dev/null || true)
+        case "$old_state" in
+            "") ;;                                            # none
+            exited|created|configured|stopped)
+                pcmd rm "${container_name}" >/dev/null 2>&1 || true ;;
+            *)
+                err "Container ${container_name} exists (state: ${old_state})"
+                err "Use --force to kill and restart, or dev-sandbox ls to see all sessions"
+                exit 1 ;;
+        esac
     fi
 
     # Note if another container with same profile is running (shared volumes)
@@ -1614,6 +1654,7 @@ do_run() {
     # Ignore Ctrl+Z (SIGTSTP) — prevents accidental suspend of podman run
     trap '' TSTP
 
+    local run_rc=0
     pcmd run --rm -it \
         --name "${container_name}" \
         --hostname "${profile}-sandbox" \
@@ -1637,10 +1678,11 @@ do_run() {
         "${HOOK_PODMAN_ARGS[@]}" \
         "${image_name}" \
         "$@" \
-    || true
+    || run_rc=$?
 
     echo ""
     ok "Shell closed. Changes in ${project_dir} saved."
+    return "$run_rc"      # exit status of the shell / of "-- cmd"
 }
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1681,7 +1723,7 @@ do_list() {
 
     if [[ "$found" == true ]]; then
         echo ""
-        echo "  Attach another shell: dev-sandbox exec <name>"
+        echo "  Attach another shell: dev-sandbox exec -s <name>"
     else
         echo "  No running sandboxes"
     fi
@@ -1698,13 +1740,27 @@ do_exec() {
     local project_dir
     project_dir="$(pwd)"
 
-    local name src dst found="" workdir=""
+    local name src dst found="" workdir="" session=""
 
-    # dev-sandbox exec <name> [cmd] — a session from "dev-sandbox ls", any directory
-    if [[ $# -gt 0 ]] && pcmd ps --format '{{.Names}}|{{.Image}}' 2>/dev/null \
-            | awk -F'|' -v n="$1" '$1 == n && $2 ~ /-sandbox-image/ {f=1} END {exit !f}'; then
-        found="$1"
-        shift
+    # Options: -s/--session NAME (a session from "dev-sandbox ls"); -- ends options
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -s|--session)
+                [[ -n "${2:-}" ]] || { err "$1 needs a session name (see: dev-sandbox ls)"; exit 1; }
+                session="$2"; shift 2 ;;
+            --session=*) session="${1#*=}"; shift ;;
+            --) shift; break ;;
+            *)  break ;;
+        esac
+    done
+
+    if [[ -n "$session" ]]; then
+        if ! pcmd ps --format '{{.Names}}|{{.Image}}' 2>/dev/null \
+                | awk -F'|' -v n="$session" '$1 == n && $2 ~ /-sandbox-image/ {f=1} END {exit !f}'; then
+            err "No running sandbox session '${session}' (see: dev-sandbox ls)"
+            exit 1
+        fi
+        found="$session"
         workdir=$(pcmd inspect "$found" --format \
             '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null | grep -m1 '^/app/' || true)
     fi
@@ -1723,7 +1779,7 @@ do_exec() {
     if [[ -z "$found" ]]; then
         err "No running '${profile}' sandbox for ${project_dir}"
         err "Start one with: dev-sandbox -p ${profile}"
-        err "Or attach to a running one: dev-sandbox exec <name>   (names: dev-sandbox ls)"
+        err "Or attach to a running one: dev-sandbox exec -s <name>   (names: dev-sandbox ls)"
         exit 1
     fi
 
@@ -2034,8 +2090,8 @@ ${GREEN}Commands:${NC}
   build [-f]              Build profile image (-f: rebuild without cache)
   profiles                List all configured profiles
   ls                      List currently running sandboxes
-  exec [name] [cmd ...]   Open a shell (or run cmd) as dev in a running sandbox:
-                          <name> from "ls", or this directory's sandbox
+  exec [-s NAME] [cmd ...] Open a shell (or run cmd) as dev in a running sandbox:
+                          -s/--session NAME from "ls", default: this directory's
   -- cmd ...              Start a new sandbox and run cmd instead of a shell
   status                  Show system status and image/volume health
   clean [--purge]         Remove image (--purge: also delete all volumes)
@@ -2057,7 +2113,8 @@ ${GREEN}Network Control:${NC}
   --net open              Unrestricted outbound access (default)
   --net locked            Block all outbound traffic (loopback only)
   --allow host:port       Allow only specified egress destination (repeatable)
-  --allow-dns [host[:p]]  Allow DNS resolution (resolv.conf or custom server)
+  --allow-dns [SERVER]    Allow DNS (default auto = resolv.conf; or IP[:port];
+                          a host name needs --allow-dns=NAME)
 
 ${GREEN}Services & Environment:${NC}
   --proxy PORT            Shortcut: route all traffic via host SOCKS5 proxy
@@ -2307,7 +2364,9 @@ while [[ "${1:-}" == -* ]]; do
             val=""
             if val=$(parse_opt_value "$1"); then
                 DNS_OVERRIDE="$val"; shift
-            elif [[ -n "${2:-}" ]] && [[ "$2" != -* ]]; then
+            elif [[ "${2:-}" =~ ^(auto|[0-9.]+)(:[0-9]+)?$ ]]; then
+                # only auto / IPv4 (+ :port) — so "--allow-dns exec"
+                # does not swallow the command; names need --allow-dns=NAME
                 DNS_OVERRIDE="$2"; shift 2
             else
                 DNS_OVERRIDE="auto"; shift
@@ -2431,7 +2490,7 @@ fi
 # dev-sandbox [OPTIONS] -- cmd args...  → run cmd in a new sandbox
 if [[ "${RUN_CMD:-false}" == true ]]; then
     do_run "$PROFILE" "$@"
-    exit 0
+    exit $?
 fi
 
 case "${1:-}" in
