@@ -1111,6 +1111,10 @@ PXYEOF
     chmod 0640 /run/sandbox-env.sh
     rm -f "\${ROOTCONF}/env.sh"          # old shared copy from earlier versions
 
+    # gnupg2's profile script runs GPG_TTY=\$(tty) in every interactive shell;
+    # on the krun console tty(1) fails noisily ("ttyname error") — silence it
+    sed -i 's|\$(tty)|\$(tty 2>/dev/null)|' /etc/profile.d/gnupg2.sh 2>/dev/null || true
+
     # Environment + prompt from the image, not from the (frozen) bashrc.local.
     # Fedora's /etc/bashrc (interactive) and /etc/profile (login, SSH, exec -l)
     # both source /etc/profile.d/*.sh.
