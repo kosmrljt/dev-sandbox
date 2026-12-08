@@ -1051,6 +1051,10 @@ PXYEOF
                 [ -z "\$_resolvers" ] && echo "⚠ --allow-dns: no resolver found in /etc/resolv.conf"
             fi
 
+            # Refuse instead of silently dropping: blocked connections fail at once
+            # ("Connection refused") instead of hanging until a client timeout
+            nft add rule inet filter output meta l4proto tcp reject with tcp reset
+            nft add rule inet filter output reject
             nft chain inet filter output '{ policy drop; }'
             trap - ERR
             echo "▶ Firewall: everything else blocked"
@@ -1065,6 +1069,8 @@ PXYEOF
             nft add chain inet filter output '{ type filter hook output priority 0; policy drop; }'
             nft add rule inet filter output ct state established,related accept
             nft add rule inet filter output oif lo accept
+            nft add rule inet filter output meta l4proto tcp reject with tcp reset
+            nft add rule inet filter output reject
             trap - ERR
             echo "▶ Firewall: locked — loopback only"
         else
