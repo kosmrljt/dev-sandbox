@@ -28,7 +28,7 @@ dev-sandbox runs each agent in its own isolated environment with only the curren
 
 ```bash
 # Prerequisites (Fedora/RHEL)
-sudo dnf install podman crun-krun
+sudo dnf install podman crun-krun libkrun passt
 
 # Prerequisites (Ubuntu/Debian)
 sudo apt install podman crun
