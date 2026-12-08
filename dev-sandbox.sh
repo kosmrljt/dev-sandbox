@@ -88,7 +88,7 @@ fi
 SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
-VERSION="1.1.3"                         # dev-sandbox version
+VERSION="1.1.4"                         # dev-sandbox version
 
 # Base OS
 BASE_OS="fedora:44"
@@ -185,13 +185,8 @@ DEFAULT_PODMAN_ARGS=(
 DEFAULT_ROOT_STARTUP=''
 DEFAULT_ROOT_WRAPPERS=()
 DEFAULT_DEV_DOTFILES=(
-    'bashrc.local|# Load sandbox environment (shared between direct and SSH sessions)
-[ -f /etc/sandbox/env.sh ] && source /etc/sandbox/env.sh
-
-# Colored prompt based on profile
-if [ -n "${SANDBOX_COLOR:-}" ]; then
-    PS1="\[\e[${SANDBOX_COLOR}m\][${SANDBOX_PROFILE:-sandbox}]\[\e[0m\] \w\$ "
-fi
+    'bashrc.local|# Your personal shell settings (persist in the .local volume).
+# Sandbox environment and colored prompt come from /etc/profile.d/zz-sandbox.sh
 
 # Persistent history (stored in local volume)
 export HISTFILE="$HOME/.local/etc/.bash_history"
@@ -811,11 +806,10 @@ IAEOF
             local dbody="${entry#*|}"
             dotfiles_init_block="${dotfiles_init_block}
         if [ ! -f \"\${H}/.local/etc/${dname}\" ]; then
-            cat > \"\${H}/.local/etc/${dname}\" << 'DOTEOF'
+            if runuser -u \"\${U}\" -- sh -c 'cat > \"\$1\"' sh \"\${H}/.local/etc/${dname}\" << 'DOTEOF'
 ${dbody}
 DOTEOF
-            chown \"\${U}:\${U}\" \"\${H}/.local/etc/${dname}\"
-            echo \"▶ Generated dotfile: ${dname}\"
+            then echo \"▶ Generated dotfile: ${dname}\"; fi
         fi"
         fi
     done
@@ -853,9 +847,10 @@ if [ "\$(id -un)" = "root" ]; then
         if [ "\$dir_name" = "." ] || [ "\$dir_name" = ".." ]; then
             continue
         fi
+        [ -L "\${d%/}" ] && continue    # never follow a symlink as root
         if [ -d "\$d" ] && [ "\$(stat -c '%U' "\$d" 2>/dev/null)" != "\${U}" ]; then
             echo "▶ Fixing ownership: \$d → \${U}"
-            chown "\${U}:\${U}" "\$d" 2>/dev/null || true
+            chown -h "\${U}:\${U}" "\${d%/}" 2>/dev/null || true
         fi
     done
 
@@ -895,8 +890,7 @@ ${agent_wrapper_block}
     fi
 
     # ── 5. Dev dotfiles (from .local volume) ──
-    mkdir -p "\${H}/.local/etc"
-    chown "\${U}:\${U}" "\${H}/.local/etc"
+    runuser -u "\${U}" -- mkdir -p "\${H}/.local/etc" || true
 ${dotfiles_init_block}
 
     # ── 6. SSH server ──
@@ -967,7 +961,9 @@ PXYEOF
         if command -v nft &>/dev/null; then
             nft add table inet filter 2>/dev/null || true
             nft flush table inet filter 2>/dev/null || true
-            nft add chain inet filter output '{ type filter hook output priority 0; policy drop; }'
+            trap 'echo "✗ Firewall: setup failed — container stopped (no shell was started)" >&2' ERR
+            # accept while rules are added (names still resolve), drop at the end
+            nft add chain inet filter output '{ type filter hook output priority 0; policy accept; }'
             nft add rule inet filter output ct state established,related accept
             nft add rule inet filter output oif lo accept
 
@@ -983,19 +979,28 @@ PXYEOF
                     _host=""
                     _port="\$_hostport"
                 fi
+                case "\$_port" in
+                    ''|*[!0-9-]*) echo "⚠ Firewall: bad port in '\$_hostport' — skipped"; continue ;;
+                esac
 
                 if [ -z "\$_host" ]; then
                     # :port only — allow to any destination
-                    nft add rule inet filter output tcp dport "\$_port" accept || {
+                    if nft add rule inet filter output tcp dport "\$_port" accept; then
+                        echo "▶ Firewall: allowed → *:\$_port"
+                    else
                         echo "⚠ Firewall: failed to add rule for port \$_port"
-                    }
-                    echo "▶ Firewall: allowed → *:\$_port"
+                    fi
                 else
                     # host:port — allow to specific destination
-                    nft add rule inet filter output ip daddr "\$_host" tcp dport "\$_port" accept || {
-                        echo "⚠ Firewall: failed to add rule for \$_host:\$_port"
-                    }
-                    echo "▶ Firewall: allowed → \$_host:\$_port"
+                    _ips=\$(getent ahostsv4 "\$_host" | awk '{print \$1}' | sort -u)
+                    if [ -n "\$_ips" ]; then
+                        for _ip in \$_ips; do
+                            nft add rule inet filter output ip daddr "\$_ip" tcp dport "\$_port" accept
+                        done
+                        echo "▶ Firewall: allowed → \$_host:\$_port (" \$_ips ")"
+                    else
+                        echo "⚠ Firewall: cannot resolve \$_host — \$_host:\$_port NOT allowed"
+                    fi
                 fi
             done
 
@@ -1004,8 +1009,15 @@ PXYEOF
                 _socks_host="\${SOCKS_DEST%:*}"
                 _socks_port="\${SOCKS_DEST#*:}"
                 if [ "\$_socks_host" != "localhost" ] && [ "\$_socks_host" != "127.0.0.1" ]; then
-                    nft add rule inet filter output ip daddr "\$_socks_host" tcp dport "\$_socks_port" accept
-                    echo "▶ Firewall: SOCKS5 allowed → \$_socks_host:\$_socks_port"
+                    _ips=\$(getent ahostsv4 "\$_socks_host" | awk '{print \$1}' | sort -u)
+                    for _ip in \$_ips; do
+                        nft add rule inet filter output ip daddr "\$_ip" tcp dport "\$_socks_port" accept
+                    done
+                    if [ -n "\$_ips" ]; then
+                        echo "▶ Firewall: SOCKS5 allowed → \$_socks_host:\$_socks_port"
+                    else
+                        echo "⚠ Firewall: cannot resolve SOCKS host \$_socks_host"
+                    fi
                 fi
             fi
 
@@ -1028,6 +1040,8 @@ PXYEOF
                 [ -z "\$_resolvers" ] && echo "⚠ --allow-dns: no resolver found in /etc/resolv.conf"
             fi
 
+            nft chain inet filter output '{ policy drop; }'
+            trap - ERR
             echo "▶ Firewall: everything else blocked"
         else
             echo "⚠ nftables not available — firewall not configured"
@@ -1036,17 +1050,21 @@ PXYEOF
         if command -v nft &>/dev/null; then
             nft add table inet filter 2>/dev/null || true
             nft flush table inet filter 2>/dev/null || true
+            trap 'echo "✗ Firewall: setup failed — container stopped (no shell was started)" >&2' ERR
             nft add chain inet filter output '{ type filter hook output priority 0; policy drop; }'
             nft add rule inet filter output ct state established,related accept
             nft add rule inet filter output oif lo accept
+            trap - ERR
             echo "▶ Firewall: locked — loopback only"
         else
             echo "⚠ nftables not available — firewall not configured"
         fi
     fi
 
-    # Generate shared environment file (source of truth for all sessions)
-    # Both direct shell and SSH sessions source this via bashrc.local
+    # Environment file for all sessions of THIS container (direct, exec, SSH).
+    # Lives in /run (container-local, gone with the container) — not in the
+    # shared rootconf volume, where sessions overwrote each other and secrets
+    # stayed on disk.
     {
         echo "# Auto-generated on each container start — do not edit"
         echo "# PATH: ~/.local/bin at end to prevent agent from shadowing system binaries"
@@ -1076,9 +1094,24 @@ PXYEOF
                 fi
             done
         fi
-    } > "\${ROOTCONF}/env.sh"
+    } > /run/sandbox-env.sh
+    chown root:"\${U}" /run/sandbox-env.sh
+    chmod 0640 /run/sandbox-env.sh
+    rm -f "\${ROOTCONF}/env.sh"          # old shared copy from earlier versions
 
-    # Switch to dev user — env.sh is sourced via bashrc.local
+    # Environment + prompt from the image, not from the (frozen) bashrc.local.
+    # Fedora's /etc/bashrc (interactive) and /etc/profile (login, SSH, exec -l)
+    # both source /etc/profile.d/*.sh.
+    cat > /etc/profile.d/zz-sandbox.sh << 'PROFEOF'
+# dev-sandbox — written by the entrypoint on every container start
+[ -r /run/sandbox-env.sh ] && . /run/sandbox-env.sh
+unset SANDBOX_SUDO_HASH
+if [ -n "\${BASH_VERSION:-}" ] && [ -n "\${PS1:-}" ] && [ -n "\${SANDBOX_COLOR:-}" ]; then
+    PS1="\[\e[\${SANDBOX_COLOR}m\][\${SANDBOX_PROFILE:-sandbox}]\[\e[0m\] \w\\\$ "
+fi
+PROFEOF
+
+    # Switch to dev user — env + prompt come from /etc/profile.d/zz-sandbox.sh
     exec runuser -u "\${U}" -- env \\
         HOME="\${HOME}" \\
         PATH="\${PATH}" \\
@@ -1348,7 +1381,10 @@ do_run() {
     sudo_pass=$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)
     local sudo_hash
     sudo_hash=$(openssl passwd -6 "$sudo_pass")
-    env_flags+=(-e "SANDBOX_SUDO_HASH=${sudo_hash}")
+    # Pass by name only: podman reads the value from its environment, so it
+    # never appears on the command line (ps, /proc/*/cmdline)
+    export SANDBOX_SUDO_HASH="$sudo_hash"
+    env_flags+=(-e SANDBOX_SUDO_HASH)
 
     # Extra env vars from profile and CLI
     local profile_env=()
@@ -1368,7 +1404,8 @@ do_run() {
     # Profile ENV_PASS: pass through from host (no values in script)
     for evar in "${profile_env_pass[@]}"; do
         if [[ -n "$evar" ]] && [[ -n "${!evar:-}" ]]; then
-            env_flags+=(-e "${evar}=${!evar}")
+            export "${evar?}"                 # by name only — value stays off the command line
+            env_flags+=(-e "${evar}")
             extra_env_names+=("$evar")
         elif [[ -n "$evar" ]]; then
             warn "ENV_PASS: ${evar} not set on host — skipping"
@@ -1385,7 +1422,8 @@ do_run() {
             else
                 # KEY only → pass through from host
                 if [[ -n "${!evar:-}" ]]; then
-                    env_flags+=(-e "${evar}=${!evar}")
+                    export "${evar?}"         # by name only — value stays off the command line
+                    env_flags+=(-e "${evar}")
                     extra_env_names+=("$evar")
                 else
                     warn "--env ${evar} not set on host — skipping"
@@ -1636,8 +1674,82 @@ do_list() {
         done <<< "$containers"
     fi
 
-    [[ "$found" == true ]] || echo "  No running sandboxes"
+    if [[ "$found" == true ]]; then
+        echo ""
+        echo "  Attach another shell: dev-sandbox exec <name>"
+    else
+        echo "  No running sandboxes"
+    fi
     echo ""
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+#  INTERNAL — Exec: another shell/command in the running sandbox of $PWD
+# ═══════════════════════════════════════════════════════════════════════
+
+do_exec() {
+    local profile="$1"
+    shift
+    local project_dir
+    project_dir="$(pwd)"
+
+    local name src dst found="" workdir=""
+
+    # dev-sandbox exec <name> [cmd] — a session from "dev-sandbox ls", any directory
+    if [[ $# -gt 0 ]] && pcmd ps --format '{{.Names}}|{{.Image}}' 2>/dev/null \
+            | awk -F'|' -v n="$1" '$1 == n && $2 ~ /-sandbox-image/ {f=1} END {exit !f}'; then
+        found="$1"
+        shift
+        workdir=$(pcmd inspect "$found" --format \
+            '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null | grep -m1 '^/app/' || true)
+    fi
+
+    # Otherwise: the running container of this profile whose /app/... mount is $PWD
+    [[ -n "$found" ]] || while read -r name; do
+        [[ -n "$name" ]] || continue
+        while IFS='|' read -r src dst; do
+            if [[ "$src" == "$project_dir" && "$dst" == /app/* ]]; then
+                found="$name"; workdir="$dst"; break 2
+            fi
+        done < <(pcmd inspect "$name" --format \
+            '{{range .Mounts}}{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null)
+    done < <(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}' 2>/dev/null)
+
+    if [[ -z "$found" ]]; then
+        err "No running '${profile}' sandbox for ${project_dir}"
+        err "Start one with: dev-sandbox -p ${profile}"
+        err "Or attach to a running one: dev-sandbox exec <name>   (names: dev-sandbox ls)"
+        exit 1
+    fi
+
+    # krun: podman exec cannot enter a microVM (libkrun cannot inject processes
+    # after boot) — use the session's SSH server instead
+    local handler
+    handler=$(pcmd inspect "$found" --format '{{index .Config.Annotations "run.oci.handler"}}' 2>/dev/null || true)
+    if [[ "$handler" == "krun" ]]; then
+        local ssh_addr
+        ssh_addr=$(pcmd port "$found" 22/tcp 2>/dev/null | head -1 || true)
+        if [[ -z "$ssh_addr" ]]; then
+            err "${found}: krun session without SSH port — cannot connect"
+            exit 1
+        fi
+        local remote="exec bash -l"
+        if [[ $# -gt 0 ]]; then
+            remote="exec$(printf ' %q' "$@")"
+        fi
+        [[ -n "$workdir" ]] && remote="cd $(printf '%q' "$workdir") && ${remote}"
+        ssh -t -p "${ssh_addr##*:}" -o StrictHostKeyChecking=accept-new \
+            "dev@${ssh_addr%:*}" "$remote"
+        return
+    fi
+
+    # Always as dev (the container itself starts as root), login shell by default
+    [[ $# -gt 0 ]] || set -- bash -l
+    local tty_flags=(-i)
+    [[ -t 0 && -t 1 ]] && tty_flags=(-it)
+    local wd_flags=()
+    [[ -n "$workdir" ]] && wd_flags=(-w "$workdir")
+    pcmd exec "${tty_flags[@]}" --user dev -e HOME=/home/dev "${wd_flags[@]}" "$found" "$@"
 }
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1917,6 +2029,9 @@ ${GREEN}Commands:${NC}
   build [-f]              Build profile image (-f: rebuild without cache)
   profiles                List all configured profiles
   ls                      List currently running sandboxes
+  exec [name] [cmd ...]   Open a shell (or run cmd) as dev in a running sandbox:
+                          <name> from "ls", or this directory's sandbox
+  -- cmd ...              Start a new sandbox and run cmd instead of a shell
   status                  Show system status and image/volume health
   clean [--purge]         Remove image (--purge: also delete all volumes)
   help                    Show this help message
@@ -2229,6 +2344,7 @@ while [[ "${1:-}" == -* ]]; do
             ;;
         --)
             shift
+            RUN_CMD=true          # everything after -- is the command to run
             break
             ;;
         -h|-help|--help)
@@ -2307,6 +2423,12 @@ if [[ "$NET_MODE" == "locked" ]] && [[ "$PRIVOXY_OVERRIDE" == "true" ]]; then
     exit 1
 fi
 
+# dev-sandbox [OPTIONS] -- cmd args...  → run cmd in a new sandbox
+if [[ "${RUN_CMD:-false}" == true ]]; then
+    do_run "$PROFILE" "$@"
+    exit 0
+fi
+
 case "${1:-}" in
     build)
         shift
@@ -2317,6 +2439,7 @@ case "${1:-}" in
     status)     do_status "$PROFILE" ;;
     info)       check_prereqs; do_info "$PROFILE" ;;
     ls|list)    do_list ;;
+    exec)       shift; do_exec "$PROFILE" "$@" ;;
     profiles)   do_profiles ;;
     help|--help|-h) usage ;;
     version)  echo "dev-sandbox v${VERSION}" ;;
