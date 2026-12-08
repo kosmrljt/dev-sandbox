@@ -267,14 +267,12 @@ if [ ! -f "$cfg" ]; then
     if [ -d "$backupdir" ]; then
         latest=$(ls -t "$backupdir"/.claude.json.backup.* 2>/dev/null | head -1)
         if [ -n "$latest" ]; then
-            cp "$latest" "$cfg"
-            chown "${U}:${U}" "$cfg" 2>/dev/null || true
+            runuser -u "${U}" -- cp "$latest" "$cfg"
             echo "▶ Config restored from Claude backup"
         fi
     fi
     if [ ! -f "$cfg" ] && [ -f "$rootbackup" ]; then
-        cp "$rootbackup" "$cfg"
-        chown "${U}:${U}" "$cfg" 2>/dev/null || true
+        runuser -u "${U}" -- tee "$cfg" < "$rootbackup" >/dev/null
         echo "▶ Config restored from rootconf backup"
     fi
 fi
@@ -394,9 +392,9 @@ if command -v dbus-daemon >/dev/null 2>&1; then
 fi
 
 # 2. Setup user directories
-mkdir -p "/home/${U}/.vnc"
-mkdir -p "/home/${U}/.config/xfce4/xfconf/xfce-perchannel-xml"
-mkdir -p "/home/${U}/.config/autostart"
+runuser -u "${U}" -- mkdir -p "/home/${U}/.vnc"
+runuser -u "${U}" -- mkdir -p "/home/${U}/.config/xfce4/xfconf/xfce-perchannel-xml"
+runuser -u "${U}" -- mkdir -p "/home/${U}/.config/autostart"
 
 # VNC password: SANDBOX_VNC_PASS if set (e.g. --env SANDBOX_VNC_PASS=…),
 # otherwise "sandbox" (port is published on 127.0.0.1 only). Max. 8 characters.
@@ -405,7 +403,7 @@ echo "${SANDBOX_VNC_PASS:-sandbox}" | vncpasswd -f | runuser -u "${U}" -- sh -c 
 
 # 3. Disable compositing and enable outline dragging/resizing directly via XML
 # Note: Using <<"XML" instead of single quotes so we do not break the outer single-quoted variable!
-cat > "/home/${U}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" <<"XML"
+runuser -u "${U}" -- tee "/home/${U}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" >/dev/null <<"XML"
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
@@ -417,14 +415,14 @@ cat > "/home/${U}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" <<"XML"
 XML
 
 # 4. Prevent PolicyKit agents from autostarting
-cat > "/home/${U}/.config/autostart/xfce-polkit.desktop" <<"AUTOSTART"
+runuser -u "${U}" -- tee "/home/${U}/.config/autostart/xfce-polkit.desktop" >/dev/null <<"AUTOSTART"
 [Desktop Entry]
 Hidden=true
 AUTOSTART
 
 # 5. Create the VNC xstartup script
 # Note: Using <<"XSTARTUP" and escaping \$ so variables evaluate at VNC runtime as user dev, NOT now as root!
-cat > "/home/${U}/.vnc/xstartup" <<"XSTARTUP"
+runuser -u "${U}" -- tee "/home/${U}/.vnc/xstartup" >/dev/null <<"XSTARTUP"
 #!/bin/sh
 unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
@@ -462,7 +460,7 @@ XSTARTUP
 touch "/home/${U}/.Xauthority"
 
 # Set executable permissions and fix ownership (including .Xauthority)
-chmod +x "/home/${U}/.vnc/xstartup"
+runuser -u "${U}" -- chmod +x "/home/${U}/.vnc/xstartup"
 chown -R "${U}:${U}" "/home/${U}/.vnc" "/home/${U}/.config" "/home/${U}/.Xauthority"
 
 # Launch TigerVNC and silence the deprecated wrapper warning + stdout noise
@@ -1233,6 +1231,7 @@ do_build() {
 
     build_base "$force"
     build_profile "$profile" "$force"
+    info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
 }
 
 # ═══════════════════════════════════════════════════════════════════════
