@@ -1107,7 +1107,12 @@ PXYEOF
 [ -r /run/sandbox-env.sh ] && . /run/sandbox-env.sh
 unset SANDBOX_SUDO_HASH
 if [ -n "\${BASH_VERSION:-}" ] && [ -n "\${PS1:-}" ] && [ -n "\${SANDBOX_COLOR:-}" ]; then
-    PS1="\[\e[\${SANDBOX_COLOR}m\][\${SANDBOX_PROFILE:-sandbox}]\[\e[0m\] \w\\\$ "
+    if [ "\${EUID:-1}" = 0 ]; then
+        # root (sudo -i / sudo -s): bold red "root" and "#"
+        PS1="\[\e[\${SANDBOX_COLOR}m\][\${SANDBOX_PROFILE:-sandbox}]\[\e[0m\] \[\e[1;31m\]root\[\e[0m\] \w# "
+    else
+        PS1="\[\e[\${SANDBOX_COLOR}m\][\${SANDBOX_PROFILE:-sandbox}]\[\e[0m\] \w\\\$ "
+    fi
 fi
 PROFEOF
 
