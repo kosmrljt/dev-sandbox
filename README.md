@@ -34,12 +34,12 @@ sudo dnf install podman crun-krun libkrun passt
 sudo apt install podman crun
 
 # Install
-curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/dev-sandbox.sh
+curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/dev-1.1.4/dev-sandbox.sh
 chmod +x ~/.local/bin/dev-sandbox
 
 # Optionally install new profiles
 mkdir -p ~/.dev-sandbox
-curl -L https://github.com/kosmrljt/dev-sandbox/archive/main.tar.gz \
+curl -L https://github.com/kosmrljt/dev-sandbox/archive/dev-1.1.4.tar.gz \
   | tar xz -C ~/.dev-sandbox --strip-components=2 dev-sandbox-main/configs
 
 # Run from your project directory
