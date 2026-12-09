@@ -26,7 +26,7 @@ Base image is built once and shared. Profile images add agent-specific packages 
 | `--allow [host:]port` | Only specified destinations, everything else blocked |
 | `--proxy PORT` | All traffic through SOCKS proxy on host |
 
-With `--allow`, nftables rejects all outbound except loopback and allowed destinations (blocked connections fail at once with "Connection refused" instead of hanging). When Privoxy is enabled with `forward-socks5t`, DNS queries also go through the SOCKS proxy. Use `--allow-dns` to optionally allow direct DNS.
+With `--allow`, nftables rejects all outbound except loopback and allowed destinations (a blocked connection fails at once — "Connection refused" — instead of hanging; without `--allow-dns` a host name already fails with "Could not resolve host"). When Privoxy is enabled with `forward-socks5t`, DNS queries also go through the SOCKS proxy. Use `--allow-dns` to optionally allow direct DNS.
 
 - Host names are resolved once at start, to all their IPv4 addresses. If a CDN changes its IPs during a long session, restart the sandbox. There are no IPv6 rules: IPv6 is blocked.
 - **Privoxy is not limited by `--allow`.** Through `127.0.0.1:8118` the sandbox reaches whatever the SOCKS proxy reaches. With `--proxy` that is the point; next to your own `--allow` list it is a second way out (a warning is printed).
@@ -54,7 +54,7 @@ The script selects automatically:
 |---|---|
 | SSH off | passt |
 | SSH on + open net | TSI |
-| SSH on + firewall | passt (SSH port mapping disabled) |
+| SSH on + firewall | passt (SSH disabled for this session) |
 | `--tsi` flag | TSI (forced) |
 
 ## krun microVM vs standard container
@@ -71,17 +71,16 @@ The script selects automatically:
 ## Entrypoint sequence
 
 1. Set sudo password from host-provided hash (unset hash after)
-2. Fix volume ownership (skip `.` and `..`, chown `~/.local/etc`)
-3. Write generated files in rootconf volume: startup.sh, wrappers, Privoxy base config — created if missing, updated if you have not changed them, otherwise kept (new version as `<name>.new`)
-4. Generate dev dotfiles in `~/.local/etc/` as dev (first run only): bashrc.local, tmux.conf
-5. Run root startup hooks (`/etc/sandbox/startup.sh`, then `startup.local.sh` if present)
-6. Install command wrappers to `/usr/local/bin/`
-7. Start sshd with `AllowTcpForwarding yes` (if configured)
-8. Install SSH public key (if configured)
-9. Start Privoxy (if configured)
-10. Configure nftables firewall with conntrack (if configured)
-11. Write `/run/sandbox-env.sh` (env for all sessions: direct, exec, SSH, sudo) and `/etc/profile.d/zz-sandbox.sh` (loads it, sets prompt and `GIT_CONFIG_GLOBAL`)
-12. Switch to dev user → bash
+2. Fix ownership of the top-level `~/.*` volume dirs (symlinks skipped)
+3. Write generated files in rootconf volume: startup.sh, wrappers — created if missing, updated if you have not changed them, otherwise kept (new version as `<name>.new`); see [generated files](CONFIGURATION.md#generated-files-in-the-rootconf-volume)
+4. Run root startup hooks (`/etc/sandbox/startup.sh`, then `startup.local.sh` if present)
+5. Install command wrappers to `/usr/local/bin/` (`*.bak` / `*.new` skipped)
+6. Generate dev dotfiles in `~/.local/etc/` as dev (only if missing): bashrc.local, tmux.conf
+7. SSH (if configured): host keys, public key, `AllowTcpForwarding yes`, start sshd
+8. Privoxy (if configured): base config (as in 3), running config assembled in `/run/sandbox-privoxy.conf`, start
+9. Configure nftables firewall with conntrack (if configured)
+10. Write `/run/sandbox-env.sh` (env for all sessions: direct, `exec`, SSH, `sudo -i` / `sudo -s`) and `/etc/profile.d/zz-sandbox.sh` (loads it, sets prompt and `GIT_CONFIG_GLOBAL`)
+11. Switch to dev user → bash
 
 ## Key Podman parameters
 
@@ -93,6 +92,5 @@ The script selects automatically:
 | `--security-opt label=disable` | Disable SELinux labeling |
 | `--cap-add NET_ADMIN` | Allow nftables (only when firewall needed) |
 | `-v name:/path` | Named volume (persists) |
-
 | `-v /host:/container` | Bind mount (project directory) |
 | `-p 127.0.0.1:host:container` | Port mapping (SSH, localhost only) |
