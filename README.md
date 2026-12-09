@@ -121,8 +121,10 @@ All flags: `dev-sandbox help`
 ## Requirements
 
 - **Podman 4.x+** 
-- **crun-krun** — optional, for krun microVM mode. Without it, use `--no-krun` for standard containers
-- **passt** — usually installed with crun-krun
+- **crun-krun** + **libkrun** — optional, for krun microVM mode. Without them, use `--no-krun` for standard containers
+- **passt** — needed in krun mode (networking for `--allow`, `--net locked` and sessions without SSH)
+
+All three are checked when the image is built (or on the first start, before the build).
 
 If running dev-sandbox from a **gocryptfs**-mounted directory, mount with `-allow_other` and enable `user_allow_other` in `/etc/fuse.conf`. Otherwise Podman's user namespace cannot access the FUSE mount.
 
