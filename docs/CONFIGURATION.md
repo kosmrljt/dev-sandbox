@@ -50,8 +50,9 @@ Settings are resolved per run, so changing a runtime one takes effect on the nex
   `DNF` and `TOOLS` (as **root**), then `AGENTS` (as **dev**), then the generated
   entrypoint.
 
-At container start the entrypoint runs first as **root** — it writes wrappers,
-`startup.sh` and dotfiles into the volumes (only if they don't exist yet), and sets up
+At container start the entrypoint runs first as **root** — it writes wrappers and
+`startup.sh` to the rootconf volume (see [generated files](#generated-files-in-the-rootconf-volume)),
+creates dotfiles in the local volume (only if they don't exist yet), and sets up
 SSH/Privoxy/firewall — then switches to **dev** for your session. Your project
 directory is bind-mounted, and because `dev` shares your host UID, files there are
 yours without any `chmod`.
@@ -62,8 +63,8 @@ Who applies each variable, and where it ends up:
 |---|---|---|---|
 | `DNF`, `TOOLS` | build | root | image |
 | `AGENTS` | build | dev | image → seeded into the `.local`/agent volume on first run |
-| `ROOT_STARTUP`, `ROOT_WRAPPERS` | container start | root | `/etc/sandbox` (rootconf volume), written only if absent |
-| `DEV_DOTFILES` | container start | root (chown dev) | `~/.local/etc` (local volume), written only if absent |
+| `ROOT_STARTUP`, `ROOT_WRAPPERS` | container start | root | `/etc/sandbox` (rootconf volume), updated unless you changed them |
+| `DEV_DOTFILES` | container start | dev | `~/.local/etc` (local volume), written only if absent |
 | everything else | container start | — | `podman run` flags / container env (nothing stored) |
 
 Two consequences that trip people up (both handled in [Rebuilding](#rebuilding)):
@@ -71,9 +72,33 @@ Two consequences that trip people up (both handled in [Rebuilding](#rebuilding))
 - `AGENTS` install into volume-mounted paths (`~/.local`, `~/.claude`), so the first
   run seeds the volume from the image; afterwards the **volume wins**. Updating an
   agent through a rebuild needs the volume purged — or let the agent self-update.
-- `ROOT_WRAPPERS` / `ROOT_STARTUP` / `DEV_DOTFILES` are written to their volume only
-  if the file isn't there yet, so a rebuild alone won't refresh them. Delete the stale
-  file from the volume (or `clean --purge`) and the next run regenerates it.
+- `ROOT_WRAPPERS` / `ROOT_STARTUP` reach existing volumes after a rebuild — unless
+  you edited the file; then yours is kept and the new version waits as `<name>.new`.
+- `DEV_DOTFILES` are yours after the first run: written only if the file isn't there
+  yet, so a rebuild won't refresh them. Delete the file (or `clean --purge`) and the
+  next run regenerates it.
+
+### Generated files in the rootconf volume
+
+`startup.sh`, `wrappers/*` and `privoxy/config` are handled like config files in
+RPM/dpkg. Next to each file the checksum of the last generated version is kept
+(`.<name>.sha256`); on every start:
+
+| The file is … | Result |
+|---|---|
+| missing | created |
+| unchanged since it was generated | updated to the new version (`▶ Updated …`) |
+| changed by you | **kept**; the new version is written as `<name>.new` (`⚠ … has your changes`) |
+
+To adopt a `.new`: compare (`diff startup.sh startup.sh.new`), merge what you want,
+or replace yours with it (`sudo mv startup.sh.new startup.sh`). The next start then
+treats the file as unchanged again only if it is identical to the generated version.
+
+Your own additions can also go to separate files that are never generated:
+`/etc/sandbox/startup.local.sh` (sourced after `startup.sh`) and
+`/etc/sandbox/privoxy/config.local` (appended to the Privoxy config). The running
+Privoxy config is assembled in `/run` on every start: base + `config.local` + the
+SOCKS forward line.
 
 ---
 
@@ -133,7 +158,7 @@ Every setting follows the `DEFAULT_<NAME>` / `PROFILE_<profile>_<NAME>` pattern:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ROOT_STARTUP` | `''` | Bash sourced as root on every start (file written once, to `/etc/sandbox/startup.sh`). For root-level setup: restoring config, preparing dirs, launching services. |
+| `ROOT_STARTUP` | `''` | Bash sourced as root on every start (written to `/etc/sandbox/startup.sh` — see [generated files](#generated-files-in-the-rootconf-volume); own additions → `startup.local.sh`). For root-level setup: restoring config, preparing dirs, launching services. |
 | `ROOT_WRAPPERS` | `()` | `name\|body` entries → `/usr/local/bin/<name>` wrapper commands (e.g. the `claude` launcher). Early on `PATH`. |
 | `DEV_DOTFILES` | `bashrc.local`, `tmux.conf` | `name\|body` entries → `~/.local/etc/<name>`, loaded into each dev session. |
 
@@ -166,8 +191,8 @@ dev-sandbox --env KEY                        # forward KEY from the host
 | Data | Where | Persists? |
 |---|---|---|
 | Project files | bind mount `/app/<dir>` ↔ your working directory | yes, on the host |
-| pip/npm globals, scripts, dotfiles (`~/.local/etc`), bash history, seeded agent binaries | `<profile>-sandbox-local` volume → `~/.local` | yes |
-| SSH host keys, `startup.sh`, wrappers, Privoxy config, generated `env.sh`, config backup | `<profile>-sandbox-rootconf` volume → `/etc/sandbox` | yes |
+| pip/npm globals, scripts, dotfiles (`~/.local/etc`), git global config (`~/.local/etc/gitconfig`), bash history, seeded agent binaries | `<profile>-sandbox-local` volume → `~/.local` | yes |
+| SSH host keys, `startup.sh` / `startup.local.sh`, wrappers, Privoxy config (`config.local`), config backup | `<profile>-sandbox-rootconf` volume → `/etc/sandbox` | yes |
 | Agent credentials, caches, settings (`.claude`, `.gemini`, `.cache`, …) | `<profile>-sandbox-<name>` volumes → `~/.<name>` | yes |
 | System (dnf) packages | the image | only by editing the profile and rebuilding |
 | Anything else outside `/app` and the mounted `~/…` paths | — | lost on exit (`--rm`) |
@@ -234,15 +259,19 @@ validation. It can therefore define `PROFILE_<name>_*` variables, override any
 
 ### Config file lookup
 
-The name is resolved as given, then with `.sh` and `.conf` appended — each tried in
-the current directory first, then in `~/.dev-sandbox/`:
+The name is resolved as given, then with `.sh` and `.conf` appended. A **bare name**
+is looked up in `~/.dev-sandbox/` only; a **path** (`./x`, `../x`, `/abs/x`) is used as
+given:
 
 ```
-myconfig → ./myconfig → ./myconfig.sh → ./myconfig.conf
-         → ~/.dev-sandbox/myconfig → ~/.dev-sandbox/myconfig.sh → ~/.dev-sandbox/myconfig.conf
+myconfig    → ~/.dev-sandbox/myconfig → ~/.dev-sandbox/myconfig.sh → ~/.dev-sandbox/myconfig.conf
+./myconfig  → ./myconfig → ./myconfig.sh → ./myconfig.conf
 ```
 
-So `--config run_proxy` finds `./run_proxy.sh` or `~/.dev-sandbox/run_proxy.conf`.
+So `--config run_proxy` finds `~/.dev-sandbox/run_proxy.conf`, and `--config ./local`
+finds `./local.sh`. The current directory is never searched for a bare name: it is
+usually a project the agent can write to, and a planted `run_proxy.sh` there would
+otherwise run on the host. The resolved file is printed as `Load /full/path`.
 
 ### Two types of config files
 
@@ -312,7 +341,8 @@ What a change needs depends on where it lands (see [Build model](#build-model)):
 |---|---|---|
 | `DNF` / `TOOLS` (profile packages) | `dev-sandbox -p <p> build` | — |
 | `AGENTS` (agent version) | `dev-sandbox -p <p> build` | **purge** the `.local`/agent volume, or let the agent self-update |
-| `ROOT_WRAPPERS` / `ROOT_STARTUP` / `DEV_DOTFILES` | `dev-sandbox -p <p> build` | **delete** the stale file from the rootconf/local volume (or `clean --purge`) |
+| `ROOT_WRAPPERS` / `ROOT_STARTUP` | `dev-sandbox -p <p> build` | — (updated on next start; if you edited the file: merge `<name>.new`) |
+| `DEV_DOTFILES` | `dev-sandbox -p <p> build` | **delete** the stale file from the local volume (or `clean --purge`) |
 | `BASE_DNF_PACKAGES` / `BASE_EXTERNAL_TOOLS` | `dev-sandbox build -f` | profile rebuilds on top |
 | `VOLUMES`, `ENV`, `PODMAN_ARGS`, color, RAM, network, SSH, Privoxy, … | nothing | takes effect next run |
 
@@ -325,14 +355,15 @@ dev-sandbox -p <profile> clean        # remove the image (volumes kept)
 dev-sandbox -p <profile> clean --purge # remove the image AND all volumes
 ```
 
-To refresh one wrapper/startup/dotfile without purging the whole profile, delete just
-that file from its volume, then run again:
+To refresh one dotfile without purging the whole profile, delete just that file from
+the local volume, then run again:
 
 ```bash
-podman volume rm <profile>-sandbox-rootconf   # or edit the single file instead (below)
-# surgical: remove just one wrapper from the rootconf volume
-podman run --rm -v <profile>-sandbox-rootconf:/x alpine rm -f /x/wrappers/<name>
-dev-sandbox -p <profile>                      # entrypoint rewrites it on next start
+# inside the sandbox
+rm ~/.local/etc/<name>                        # e.g. bashrc.local
+# or from the host
+podman run --rm -v <profile>-sandbox-local:/x alpine rm -f /x/etc/<name>
+dev-sandbox -p <profile>                      # entrypoint recreates it on next start
 ```
 
 > Removing the `*-sandbox-local` volume also deletes bash history and all pip/npm
