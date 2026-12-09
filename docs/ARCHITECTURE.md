@@ -26,13 +26,16 @@ Base image is built once and shared. Profile images add agent-specific packages 
 | `--allow [host:]port` | Only specified destinations, everything else blocked |
 | `--proxy PORT` | All traffic through SOCKS proxy on host |
 
-With `--allow`, nftables drops all outbound except loopback and allowed destinations. When Privoxy is enabled with `forward-socks5t`, DNS queries also go through the SOCKS proxy. Use `--allow-dns` to optionally allow direct DNS.
+With `--allow`, nftables rejects all outbound except loopback and allowed destinations (blocked connections fail at once with "Connection refused" instead of hanging). When Privoxy is enabled with `forward-socks5t`, DNS queries also go through the SOCKS proxy. Use `--allow-dns` to optionally allow direct DNS.
+
+- Host names are resolved once at start, to all their IPv4 addresses. If a CDN changes its IPs during a long session, restart the sandbox. There are no IPv6 rules: IPv6 is blocked.
+- **Privoxy is not limited by `--allow`.** Through `127.0.0.1:8118` the sandbox reaches whatever the SOCKS proxy reaches. With `--proxy` that is the point; next to your own `--allow` list it is a second way out (a warning is printed).
 
 ### Allow formats
 
 ```
 --allow host.containers.internal:1080   Host + port
---allow :8000                           Port only (any destination)
+--allow :8000                           Port only (any destination, also services on the host)
 --allow 8000                            Port only (short form)
 --proxy 1080                            Shortcut: --allow + --run-privoxy + --privoxy-socks
 ```
@@ -69,15 +72,15 @@ The script selects automatically:
 
 1. Set sudo password from host-provided hash (unset hash after)
 2. Fix volume ownership (skip `.` and `..`, chown `~/.local/etc`)
-3. Generate defaults in rootconf volume (first run only): startup.sh, wrappers
-4. Generate dev dotfiles in `~/.local/etc/` (first run only): bashrc.local, tmux.conf
-5. Run root startup hook (`/etc/sandbox/startup.sh`)
+3. Write generated files in rootconf volume: startup.sh, wrappers, Privoxy base config — created if missing, updated if you have not changed them, otherwise kept (new version as `<name>.new`)
+4. Generate dev dotfiles in `~/.local/etc/` as dev (first run only): bashrc.local, tmux.conf
+5. Run root startup hooks (`/etc/sandbox/startup.sh`, then `startup.local.sh` if present)
 6. Install command wrappers to `/usr/local/bin/`
 7. Start sshd with `AllowTcpForwarding yes` (if configured)
 8. Install SSH public key (if configured)
 9. Start Privoxy (if configured)
 10. Configure nftables firewall with conntrack (if configured)
-11. Build custom env passthrough
+11. Write `/run/sandbox-env.sh` (env for all sessions: direct, exec, SSH, sudo) and `/etc/profile.d/zz-sandbox.sh` (loads it, sets prompt and `GIT_CONFIG_GLOBAL`)
 12. Switch to dev user → bash
 
 ## Key Podman parameters
@@ -90,5 +93,6 @@ The script selects automatically:
 | `--security-opt label=disable` | Disable SELinux labeling |
 | `--cap-add NET_ADMIN` | Allow nftables (only when firewall needed) |
 | `-v name:/path` | Named volume (persists) |
+
 | `-v /host:/container` | Bind mount (project directory) |
 | `-p 127.0.0.1:host:container` | Port mapping (SSH, localhost only) |
