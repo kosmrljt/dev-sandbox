@@ -1,0 +1,21 @@
+
+# Level 1 tests (tests/run.sh): no root, no podman — fast and safe on GitHub's runner
+name: tests
+ 
+on:
+  push:
+    paths:
+      - 'dev-sandbox.sh'
+      - 'tests/**'
+      - '.github/workflows/tests.yml'
+  pull_request:
+  workflow_dispatch:        # "Run workflow" button in the Actions tab
+ 
+jobs:
+  level1:
+    runs-on: ubuntu-latest  # bash and shellcheck are preinstalled; runs as a normal user
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        run: bash tests/run.sh
+ 
