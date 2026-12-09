@@ -857,22 +857,42 @@ if [ "\$(id -un)" = "root" ]; then
         fi
     done
 
-    # ── 3. Root config (managed files) ──
-    # startup.sh, wrappers and the Privoxy config are rewritten on every start,
-    # so updates reach existing volumes. Your own additions go into
-    # startup.local.sh and privoxy/config.local. A copy from an older version
-    # is kept once as *.bak.
+    # ── 3. Root config (generated files, kept like RPM/dpkg config files) ──
+    # startup.sh, wrappers and the Privoxy base config live in the rootconf
+    # volume so you can edit them. The checksum of the last generated version
+    # is kept next to each file (.<name>.sha256):
+    #   - missing                → created
+    #   - unchanged since then   → updated to the new version
+    #   - changed by you         → kept; the new version is written as <name>.new
     managed_write() {   # managed_write PATH MODE  (content on stdin)
+        _mw_sum="\$(dirname "\$1")/.\$(basename "\$1").sha256"
         _mw_new=\$(mktemp)
         cat > "\$_mw_new"
-        printf '\n# dev-sandbox: managed file — rewritten on every start, edits are lost\n' >> "\$_mw_new"
-        if [ -f "\$1" ] && ! grep -q '^# dev-sandbox: managed file' "\$1"; then
-            cp -p "\$1" "\$1.bak"
-            echo "▶ \$1 is now rewritten on every start — previous copy: \$(basename "\$1").bak"
+        _mw_newsum=\$(sha256sum < "\$_mw_new" | cut -d' ' -f1)
+        _mw_untouched=false
+        if [ -f "\$1" ]; then
+            if [ -f "\$_mw_sum" ]; then
+                [ "\$(sha256sum < "\$1" | cut -d' ' -f1)" = "\$(cat "\$_mw_sum")" ] && _mw_untouched=true
+            elif grep -q '^# dev-sandbox: managed file' "\$1"; then
+                _mw_untouched=true      # written by 1.1.4-dev (rewritten every start)
+            fi
         fi
-        cat "\$_mw_new" > "\$1"
+        if [ -f "\$1" ] && cmp -s "\$_mw_new" "\$1"; then
+            echo "\$_mw_newsum" > "\$_mw_sum"      # already the current version
+            rm -f "\$1.new"
+        elif [ ! -f "\$1" ] || [ "\$_mw_untouched" = true ]; then
+            if ! cmp -s "\$_mw_new" "\$1"; then
+                [ -f "\$1" ] && echo "▶ Updated \$1"
+                cat "\$_mw_new" > "\$1"
+            fi
+            chmod "\$2" "\$1"
+            echo "\$_mw_newsum" > "\$_mw_sum"
+            rm -f "\$1.new"
+        elif ! cmp -s "\$_mw_new" "\$1" && ! cmp -s "\$_mw_new" "\$1.new"; then
+            cat "\$_mw_new" > "\$1.new"
+            echo "⚠ \$1 has your changes — kept. New version: \$1.new (diff \$1 \$1.new)"
+        fi
         rm -f "\$_mw_new"
-        chmod "\$2" "\$1"
     }
 
     mkdir -p "\${ROOTCONF}/wrappers"
@@ -901,7 +921,7 @@ ${agent_wrapper_block}
     # Install wrappers into PATH (symlinks → edits in the volume take effect live)
     if [ -d "\${ROOTCONF}/wrappers" ]; then
         for w in "\${ROOTCONF}/wrappers/"*; do
-            case "\$w" in *.bak) continue ;; esac
+            case "\$w" in *.bak|*.new) continue ;; esac
             if [ -f "\$w" ]; then
                 chmod +x "\$w"
                 ln -sf "\$w" "/usr/local/bin/\$(basename "\$w")"
@@ -948,9 +968,11 @@ ${dotfiles_init_block}
         PRIVOXY_CONF="\${ROOTCONF}/privoxy"
         mkdir -p "\${PRIVOXY_CONF}"
 
-        # Managed; your own Privoxy settings go into privoxy/config.local
+        # Base config in the volume (yours to edit); the running config is put
+        # together in /run on every start: base + config.local + forward line
         managed_write "\${PRIVOXY_CONF}/config" 0644 << 'PXYEOF'
-# Privoxy config — your own settings: config.local (appended below)
+# Privoxy base config — edit freely; config.local is appended and the
+# SOCKS forward line (from --privoxy-socks) is added at start
 
 listen-address  127.0.0.1:8118
 toggle  1
@@ -962,17 +984,17 @@ logdir /var/log/privoxy
 logfile privoxy.log
 debug  4096
 PXYEOF
-        if [ -f "\${PRIVOXY_CONF}/config.local" ]; then
-            cat "\${PRIVOXY_CONF}/config.local" >> "\${PRIVOXY_CONF}/config"
-        fi
-
         SOCKS_DEST="\${SANDBOX_PRIVOXY_SOCKS:-host.containers.internal:1080}"
-        sed -i '/^forward-socks5t/d' "\${PRIVOXY_CONF}/config"
-        echo "forward-socks5t / \${SOCKS_DEST} ." >> "\${PRIVOXY_CONF}/config"
+        PRIVOXY_RUN=/run/sandbox-privoxy.conf
+        {
+            grep -v '^forward-socks5t' "\${PRIVOXY_CONF}/config"
+            [ -f "\${PRIVOXY_CONF}/config.local" ] && cat "\${PRIVOXY_CONF}/config.local"
+            echo "forward-socks5t / \${SOCKS_DEST} ."
+        } > "\${PRIVOXY_RUN}"
 
         mkdir -p /var/log/privoxy
         chown privoxy:privoxy /var/log/privoxy 2>/dev/null || true
-        privoxy --no-daemon "\${PRIVOXY_CONF}/config" &
+        privoxy --no-daemon "\${PRIVOXY_RUN}" &
         echo "▶ Privoxy started (:8118 → SOCKS5 \${SOCKS_DEST})"
     fi
 
