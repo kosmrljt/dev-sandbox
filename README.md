@@ -39,8 +39,8 @@ chmod +x ~/.local/bin/dev-sandbox
 
 # Optionally install new profiles
 mkdir -p ~/.dev-sandbox
-curl -L https://github.com/kosmrljt/dev-sandbox/archive/dev-1.1.4.tar.gz \
-  | tar xz -C ~/.dev-sandbox --strip-components=2 dev-sandbox-main/configs
+curl -L https://github.com/kosmrljt/dev-sandbox/archive/refs/heads/dev-1.1.4.tar.gz \
+  | tar xz -C ~/.dev-sandbox --strip-components=2 dev-sandbox-dev-1.1.4/configs
 
 # Run from your project directory
 cd ~/my-project
@@ -48,7 +48,7 @@ dev-sandbox                      # with krun (Fedora)
 dev-sandbox --no-krun            # without krun (Ubuntu or any Linux)
 ```
 
-First run: Builds the container image (~1.4 GB, takes a few minutes).
+First run: Builds the container image (~1.6 GB, takes a few minutes).
 Subsequent runs: Starts in (mili)seconds. Agent setup and logins are preserved across sessions.
 
 Once inside, you are in an isolated container:
@@ -124,7 +124,7 @@ All flags: `dev-sandbox help`
 - **crun-krun** + **libkrun** — optional, for krun microVM mode. Without them, use `--no-krun` for standard containers
 - **passt** — needed in krun mode (networking for `--allow`, `--net locked` and sessions without SSH)
 
-All three are checked when the image is built (or on the first start, before the build).
+In krun mode, crun-krun, libkrun and passt are checked before an image is built (`build`, `info`, or the first start).
 
 If running dev-sandbox from a **gocryptfs**-mounted directory, mount with `-allow_other` and enable `user_allow_other` in `/etc/fuse.conf`. Otherwise Podman's user namespace cannot access the FUSE mount.
 
@@ -201,10 +201,9 @@ Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 ## Known limitations
 
 - **Workspace Security**: An agent can write to `.git/hooks` and persistent volumes, which execute on the next run. See [docs/SECURITY.md](docs/SECURITY.md).
-- **krun + SSH port mapping**: Does not work with passt networking. The script uses passt when firewall is active or SSH is off, TSI otherwise.
+- **krun + SSH port mapping**: Does not work with passt networking. The script uses passt when firewall is active or SSH is off, TSI otherwise; with a firewall, SSH is turned off for that session.
 - **TSI connection bottleneck**: TSI stalls under many concurrent connections (e.g. loading a portal with many resources). This is why passt is preferred. Use `--tsi` only for testing.
-- **No `podman exec` with krun**: Use SSH or tmux for additional terminals.
-- **tty warning**: `tty: ttyname error` on krun startup is cosmetic.
+- **No `podman exec` with krun**: `dev-sandbox exec` connects through the session's SSH port instead (start with `--ssh-port`); otherwise use tmux for additional terminals.
 
 
 ## Related
