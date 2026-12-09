@@ -186,7 +186,7 @@ dev-sandbox --config _git-guard.sh                     # policy for all profiles
 dev-sandbox --config devhw.sh --config _git-guard.sh   # combine both
 ```
 
-Config files are loaded from the current directory or `~/.dev-sandbox/`. Install the included examples:
+Config files given by name are loaded from `~/.dev-sandbox/`; a file elsewhere needs a path (`--config ./my.sh`). Install the included examples:
 
 ```bash
 mkdir -p ~/.dev-sandbox
