@@ -584,7 +584,9 @@ check_prereqs() {
             missing=1
         fi
         # crun can be built with krun support while the library itself is missing
-        if ! ldconfig -p 2>/dev/null | grep -q 'libkrun\.so\.1'; then
+        # grep -c reads all input: with -q, ldconfig would get SIGPIPE and pipefail
+        # would report a false "not found"
+        if ! ldconfig -p 2>/dev/null | grep -c 'libkrun\.so\.1' >/dev/null; then
             err "libkrun not found: sudo dnf install libkrun (or use --no-krun)"
             missing=1
         fi
@@ -864,17 +866,22 @@ if [ "\$(id -un)" = "root" ]; then
     #   - missing                → created
     #   - unchanged since then   → updated to the new version
     #   - changed by you         → kept; the new version is written as <name>.new
+    #   - from dev-sandbox ≤1.1.3 (no checksum) → copy kept as <name>.bak, updated
     managed_write() {   # managed_write PATH MODE  (content on stdin)
         _mw_sum="\$(dirname "\$1")/.\$(basename "\$1").sha256"
         _mw_new=\$(mktemp)
         cat > "\$_mw_new"
         _mw_newsum=\$(sha256sum < "\$_mw_new" | cut -d' ' -f1)
         _mw_untouched=false
+        _mw_legacy=false
         if [ -f "\$1" ]; then
             if [ -f "\$_mw_sum" ]; then
                 [ "\$(sha256sum < "\$1" | cut -d' ' -f1)" = "\$(cat "\$_mw_sum")" ] && _mw_untouched=true
             elif grep -q '^# dev-sandbox: managed file' "\$1"; then
                 _mw_untouched=true      # written by 1.1.4-dev (rewritten every start)
+            else
+                _mw_untouched=true      # written by ≤1.1.3 (no checksum): update,
+                _mw_legacy=true         # but keep the old file as <name>.bak
             fi
         fi
         if [ -f "\$1" ] && cmp -s "\$_mw_new" "\$1"; then
@@ -882,7 +889,12 @@ if [ "\$(id -un)" = "root" ]; then
             rm -f "\$1.new"
         elif [ ! -f "\$1" ] || [ "\$_mw_untouched" = true ]; then
             if ! cmp -s "\$_mw_new" "\$1"; then
-                [ -f "\$1" ] && echo "▶ Updated \$1"
+                if [ "\$_mw_legacy" = true ]; then
+                    cp -p "\$1" "\$1.bak"
+                    echo "▶ Updated \$1 — previous version (older dev-sandbox) saved as \$(basename "\$1").bak"
+                elif [ -f "\$1" ]; then
+                    echo "▶ Updated \$1"
+                fi
                 cat "\$_mw_new" > "\$1"
             fi
             chmod "\$2" "\$1"
@@ -2138,6 +2150,7 @@ ${GREEN}Commands:${NC}
   (none)                  Start sandbox container/microVM (default)
   build [-f]              Build profile image (-f: rebuild without cache)
   profiles                List all configured profiles
+  info                    Show the resolved settings of a profile (-p)
   ls                      List currently running sandboxes
   exec [-s NAME] [cmd ...] Open a shell (or run cmd) as dev in a running sandbox:
                           -s/--session NAME from "ls", default: this directory's
@@ -2175,8 +2188,8 @@ ${GREEN}Services & Environment:${NC}
   --privoxy-socks host:p  Upstream SOCKS proxy for Privoxy
   --ssh-port PORT         Enable SSH server on host port (0 = disabled)
   --ssh-key PATH          Install public key for passwordless SSH access
-  --env KEY=VALUE         Set environment variable inside container (repeatable)
-  --env KEY               Forward host environment variable (repeatable)
+  --env KEY=VALUE         Set environment variable inside container (repeatable; -e)
+  --env KEY               Forward host environment variable (repeatable; -e)
 
 ${GREEN}Examples:${NC}
   dev-sandbox                                 Claude profile, full internet
@@ -2581,4 +2594,3 @@ case "${1:-}" in
         do_run "$PROFILE" "$@"
         ;;
 esac
-
