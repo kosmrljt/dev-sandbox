@@ -54,11 +54,12 @@ git config --unset core.hooksPath
 |---|---|---|
 | `~/.local/bin/*` | dev | Called by name |
 | `~/.local/etc/bashrc.local` | dev | Every shell start |
+| `~/.local/etc/gitconfig` (hooksPath, fsmonitor, aliases), `tmux.conf` (run-shell) | dev | git commands / tmux start |
 | `~/.claude/settings.json` (hooks) | dev | Every agent start / tool call |
 | `/etc/sandbox/startup.sh`, `startup.local.sh` | root | Every container start (needs sudo to change) |
 | `/etc/sandbox/wrappers/*` | dev | Called by name (needs sudo to change) |
 
-Files in `/etc/sandbox` are root-owned: changing them needs the sudo password, which only your host terminal shows. A changed `startup.sh` or wrapper is kept on updates (the new version goes to `<name>.new` with a `⚠ … has your changes` message) — if you see that message and did not change the file yourself, treat the profile as compromised.
+Files in `/etc/sandbox` are root-owned: changing them needs the sudo password, which only your host terminal shows. A changed `startup.sh`, wrapper or `privoxy/config` is kept on updates (the new version goes to `<name>.new` with a `⚠ … has your changes` message). A message you can't explain means someone with sudo changed the file. No message does not prove the files are clean: root can also update the checksum, and `startup.local.sh` is not checked at all.
 
 A compromised session can plant persistent code.
 
