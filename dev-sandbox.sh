@@ -582,6 +582,16 @@ check_prereqs() {
             err "crun-krun not installed: sudo dnf install crun-krun"
             missing=1
         fi
+        # crun can be built with krun support while the library itself is missing
+        if ! ldconfig -p 2>/dev/null | grep -q 'libkrun\.so\.1'; then
+            err "libkrun not found: sudo dnf install libkrun (or use --no-krun)"
+            missing=1
+        fi
+        # passt: krun networking for --allow / --net locked / sessions without SSH
+        if ! command -v passt &>/dev/null; then
+            err "passt not installed: sudo dnf install passt (or use --no-krun)"
+            missing=1
+        fi
 
         local ver="0.0"
         if command -v rpm &>/dev/null && rpm -q libkrun &>/dev/null; then
@@ -1126,6 +1136,8 @@ PXYEOF
 # dev-sandbox — written by the entrypoint on every container start
 [ -r /run/sandbox-env.sh ] && . /run/sandbox-env.sh
 unset SANDBOX_SUDO_HASH
+# "git config --global" → .local volume (~/.gitconfig would be lost on restart)
+[ -d "\${HOME}/.local/etc" ] && export GIT_CONFIG_GLOBAL="\${HOME}/.local/etc/gitconfig"
 if [ -n "\${BASH_VERSION:-}" ] && [ -n "\${PS1:-}" ] && [ -n "\${SANDBOX_COLOR:-}" ]; then
     if [ "\${EUID:-1}" = 0 ]; then
         # root (sudo -i / sudo -s): bold red "root" and "#"
@@ -1378,7 +1390,8 @@ do_run() {
             # SSH + firewall — passt for firewall, SSH port mapping won't work
             krun_flags+=(--annotation "krun.use_passt=1")
             runtime_label="krun microVM (passt)"
-            warn "Firewall requires passt — SSH port mapping disabled"
+            warn "Firewall requires passt — SSH disabled for this session"
+            ssh_port=0
             warn "Use --no-krun for both SSH and firewall, or connect via VS Code tunnel"
         else
             runtime_label="krun microVM (TSI)"
@@ -1536,6 +1549,14 @@ do_run() {
         if [[ ${#ALLOW_DESTINATIONS[@]} -eq 0 && "$privoxy_enabled" != "true" && -z "$DNS_OVERRIDE" ]]; then
             warn "Network 'filtered' without --allow/--allow-dns/Privoxy — nothing is allowed (same as 'locked')"
         fi
+        local _a _own=0
+        for _a in "${ALLOW_DESTINATIONS[@]}"; do
+            [[ "$_a" =~ ^:?[0-9]+(-[0-9]+)?$ ]] && warn "--allow ${_a}: port only — any destination, host services (host.containers.internal) included"
+            [[ "$_a" == "${forward_socks:-}" ]] || _own=$((_own + 1))   # the SOCKS hop itself is not "own"
+        done
+        if [[ "$privoxy_enabled" == "true" && $_own -gt 0 ]]; then
+            warn "Privoxy is on: via 127.0.0.1:8118 the sandbox reaches whatever your SOCKS proxy reaches — --allow does not limit that"
+        fi
         env_flags+=(-e "SANDBOX_FIREWALL=filtered")
         env_flags+=(-e "SANDBOX_ALLOW=${allow_joined}")
         cap_flags+=(--cap-add NET_ADMIN)
@@ -1593,7 +1614,7 @@ do_run() {
     fi
     echo -e "    ✗ dnf packages → edit profile and rebuild"
     echo ""
-    echo -e "  ${GREEN}sudo:${NC} ${sudo_pass}"
+    echo -e "  ${GREEN}sudo:${NC} ${sudo_pass}   (also the SSH password for user dev)"
     echo ""
 
     # Check if session is already active on this directory
@@ -2105,6 +2126,7 @@ ${GREEN}Commands:${NC}
   status                  Show system status and image/volume health
   clean [--purge]         Remove image (--purge: also delete all volumes)
   help                    Show this help message
+  version                 Show version
 
 ${GREEN}Profile & Config:${NC}
   -p <profile>            Select profile (default: ${DEFAULT_PROFILE})
@@ -2122,6 +2144,8 @@ ${GREEN}Network Control:${NC}
   --net open              Unrestricted outbound access (default)
   --net locked            Block all outbound traffic (loopback only)
   --allow host:port       Allow only specified egress destination (repeatable)
+                          Names are resolved once at start (IPv4 only); if a
+                          CDN changes its IPs later, restart the sandbox
   --allow-dns [SERVER]    Allow DNS (default auto = resolv.conf; or IP[:port];
                           a host name needs --allow-dns=NAME)
 
@@ -2158,13 +2182,17 @@ EOF
 # ═══════════════════════════════════════════════════════════════════════
 
 # Pre-scan for --config (must load before profile validation)
-# Config file lookup: the name as given, then with .sh / .conf appended; each
-# tried in the current directory first, then in ~/.dev-sandbox/ (SANDBOX_BASE).
-# So `--config run_ssh_proxy` finds ./run_ssh_proxy.sh or ~/.dev-sandbox/run_ssh_proxy.conf.
+# Config file lookup: the name as given, then with .sh / .conf appended.
+# A bare name is searched in ~/.dev-sandbox/ (SANDBOX_BASE) only; a path
+# (./x, ../x, /abs/x) is used as given. So `--config run_ssh_proxy` finds
+# ~/.dev-sandbox/run_ssh_proxy.conf, and `--config ./local` finds ./local.sh.
 _resolve_config() {
-    local cfg="$1" base c
-    for base in "" "${SANDBOX_BASE}/"; do
-        [[ -n "$base" && "$cfg" == /* ]] && continue   # SANDBOX_BASE only for relative names
+    local cfg="$1" base c bases=("${SANDBOX_BASE}/")
+    # A bare name is looked up in ~/.dev-sandbox only — never in the current
+    # directory, where a cloned (untrusted) repo could shadow it with code that
+    # runs on the host. Files elsewhere need an explicit path: ./x.sh or /path/x.sh
+    [[ "$cfg" == */* ]] && bases=("")
+    for base in "${bases[@]}"; do
         for c in "$cfg" "$cfg.sh" "$cfg.conf"; do
             if [[ -f "${base}${c}" ]]; then
                 echo "${base}${c}"
@@ -2184,11 +2212,11 @@ _load_configs() {
         [[ -n "$cfg" ]] || continue
         resolved=$(_resolve_config "$cfg")
         if [[ -n "$resolved" ]]; then
-            echo "Load $resolved"
+            echo "Load $(realpath "$resolved")"
             source "$resolved"
         else
             echo "✗ Config file not found: $cfg" >&2
-            echo "  Searched $cfg (and .sh/.conf) in $(pwd) and ${SANDBOX_BASE}" >&2
+            echo "  Searched $cfg (and .sh/.conf) in ${SANDBOX_BASE} — for another place give a path (./$cfg)" >&2
             exit 1
         fi
     done
