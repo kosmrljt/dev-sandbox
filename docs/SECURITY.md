@@ -54,12 +54,15 @@ git config --unset core.hooksPath
 |---|---|---|
 | `~/.local/bin/*` | dev | Called by name |
 | `~/.local/etc/bashrc.local` | dev | Every shell start |
-| `/etc/sandbox/startup.sh` | root | Every container start |
-| `/etc/sandbox/wrappers/*` | dev | Called by name |
+| `~/.claude/settings.json` (hooks) | dev | Every agent start / tool call |
+| `/etc/sandbox/startup.sh`, `startup.local.sh` | root | Every container start (needs sudo to change) |
+| `/etc/sandbox/wrappers/*` | dev | Called by name (needs sudo to change) |
+
+Files in `/etc/sandbox` are root-owned: changing them needs the sudo password, which only your host terminal shows. A changed `startup.sh` or wrapper is kept on updates (the new version goes to `<name>.new` with a `⚠ … has your changes` message) — if you see that message and did not change the file yourself, treat the profile as compromised.
 
 A compromised session can plant persistent code.
 
-**Mitigation**: For a clean start: `podman volume rm <profile>-sandbox-local <profile>-sandbox-rootconf`
+**Mitigation**: For a clean start: `dev-sandbox -p <profile> clean --purge`, then run again. This removes the image and **all** volumes of the profile — including `~/.claude` (agent login and settings), because hooks there run code too.
 
 ### sudo password
 
@@ -74,7 +77,7 @@ nftables rules run inside the VM/container. With sudo access, they could theoret
 
 ```
 Container → Privoxy :8118 → SOCKS5 host:1080 → Internet
-         → direct → nftables → DROP
+         → direct → nftables → REJECT
 ```
 
 Shortcut: `dev-sandbox --proxy 1080`
