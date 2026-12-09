@@ -223,3 +223,6 @@ Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 MIT © Tomaž Košmrlj
 
 Inspired by the [Fedora Magazine article on sandboxing AI agents with microVMs](https://fedoramagazine.org/sandbox-ai-coding-agents-with-microvms-on-fedora-linux/). Built through iterative pair programming with Claude (Anthropic).
+
+
+![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg)
