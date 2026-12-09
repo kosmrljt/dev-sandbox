@@ -10,7 +10,7 @@ It serves both as a test plan and as a practical tutorial for new users.
 Before testing, ensure you have Podman and crun-krun installed:
 
 ```bash
-sudo dnf install podman crun-krun
+sudo dnf install podman crun-krun libkrun passt
 
 # Verify installation
 podman --version
@@ -203,7 +203,7 @@ curl -s https://api.github.com | head -5      # works
 dev-sandbox --no-krun --net locked
 
 # Inside container
-curl -s --connect-timeout 3 https://google.com    # fails
+curl -s --connect-timeout 3 https://google.com    # fails at once (Connection refused)
 
 # Localhost still works
 ss -tlnp                                           # shows listening services
@@ -215,6 +215,8 @@ sudo nft list ruleset
 #     policy drop;
 #     ct state established,related accept
 #     oif "lo" accept
+#     meta l4proto tcp reject with tcp reset
+#     reject
 #   }
 # }
 ```
