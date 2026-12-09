@@ -100,6 +100,7 @@ PODMAN_STORAGE="${DEV_SANDBOX_STORAGE:-}"
 # ── Base image DNF packages (shared across all profiles) ──
 BASE_DNF_PACKAGES=(
     # Core system
+    tini
     util-linux sudo hostname procps-ng
     findutils which diffutils less man-db
 
@@ -739,8 +740,6 @@ FROM ${BASE_IMAGE_NAME}:latest
 ${ctx_copy}
 
 ${dnf_line}
-
-RUN dnf install -y tini && dnf clean all
 
 ${tools_runs}
 USER dev
