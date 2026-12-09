@@ -2,7 +2,7 @@
 
 **Run AI coding agents in isolated Podman containers, optionally with krun microVMs.**
 
-For Linux distributions with Podman support. Developed and tested on Fedora 44.
+For Linux distributions with Podman support. Developed and tested on Fedora 44 (45).
 
 One self-contained bash script. No dependencies beyond Podman. Configure profiles, build, run — everything in a single file.
 
