@@ -1,6 +1,6 @@
 # dev-sandbox
 
-[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?branch=dev-1.1.4/badge.svg)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?branch=dev-1.1.4)
+[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=dev-1.1.4)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Adev-1.1.4)
 
 **Run AI coding agents in isolated Podman containers, optionally with krun microVMs.**
 
