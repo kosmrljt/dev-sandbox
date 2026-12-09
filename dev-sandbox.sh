@@ -502,6 +502,17 @@ pcmd() {
 }
 
 # Read profile variable: check PROFILE_<name>_<var> first, then DEFAULT_<var>
+# krun on/off for a profile: --krun/--no-krun > PROFILE_<p>_USE_KRUN > DEFAULT_USE_KRUN
+effective_krun() {
+    local v
+    if [[ -n "${KRUN_CLI_SET:-}" ]]; then
+        echo "$USE_KRUN"
+        return
+    fi
+    v=$(get_profile_var "$1" USE_KRUN)
+    echo "${v:-$USE_KRUN}"
+}
+
 get_profile_var() {
     local profile="$1" var="$2"
     local ref="PROFILE_${profile}_${var}"
@@ -565,17 +576,7 @@ check_prereqs() {
         missing=1
     fi
 
-    # Resolve effective krun setting (CLI > profile > default)
-    local effective_krun="$USE_KRUN"
-    if [[ -z "${KRUN_CLI_SET:-}" ]]; then
-        local profile_krun
-        profile_krun=$(get_profile_var "$PROFILE" USE_KRUN)
-        if [[ -n "$profile_krun" ]]; then
-            effective_krun="$profile_krun"
-        fi
-    fi
-
-    if [[ "$effective_krun" == "true" ]]; then
+    if [[ "$(effective_krun "$PROFILE")" == "true" ]]; then
         if crun --version 2>/dev/null | grep -q '+LIBKRUN'; then
             ok "crun + libkrun"
         else
@@ -1338,12 +1339,8 @@ do_run() {
     done
 
     # Resolve per-profile defaults (CLI overrides > profile > global default)
-    local use_krun="$USE_KRUN"
-    local profile_krun
-    profile_krun=$(get_profile_var "$profile" USE_KRUN)
-    if [[ -n "$profile_krun" ]] && [[ "$USE_KRUN" == "true" ]] && [[ -z "${KRUN_CLI_SET:-}" ]]; then
-        use_krun="$profile_krun"
-    fi
+    local use_krun
+    use_krun=$(effective_krun "$profile")
 
     local profile_net
     profile_net=$(get_profile_var "$profile" NET_MODE)
@@ -1719,6 +1716,12 @@ do_run() {
 #  INTERNAL — List running sandboxes
 # ═══════════════════════════════════════════════════════════════════════
 
+# Project bind mount of a sandbox container: "<host dir>|/app/<name>" (empty if none)
+sandbox_project_mount() {
+    pcmd inspect "$1" --format '{{range .Mounts}}{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null \
+        | awk -F'|' '$2 ~ /^\/app\// {print; exit}' || true
+}
+
 do_list() {
     echo ""
     info "Running sandboxes:"
@@ -1740,12 +1743,9 @@ do_list() {
                 ssh_info=$(echo "$ports" | grep -oP '\d+->22' | head -1 || true)
                 [[ -n "$ssh_info" ]] && ssh_info=" ssh:${ssh_info}"
             fi
-            # Host project dir = source of the /app/... bind mount (works for any
-            # container, no label needed). || true so inspect failures don't abort.
+            # Host project dir = source of the /app/... bind mount (no label needed)
             local workdir
-            workdir=$(pcmd inspect "$name" --format \
-                '{{range .Mounts}}{{.Source}}:{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null \
-                | awk -F: '$2 ~ /^\/app\// {print $1; exit}' || true)
+            workdir=$(sandbox_project_mount "$name" | cut -d'|' -f1)
             echo -e "  ${CYAN}${name}${NC}  ${status}${ssh_info}"
             [[ -n "$workdir" ]] && echo -e "      ${workdir}"
         done <<< "$containers"
@@ -1791,19 +1791,16 @@ do_exec() {
             exit 1
         fi
         found="$session"
-        workdir=$(pcmd inspect "$found" --format \
-            '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null | grep -m1 '^/app/' || true)
+        workdir=$(sandbox_project_mount "$found" | cut -d'|' -f2)
     fi
 
     # Otherwise: the running container of this profile whose /app/... mount is $PWD
     [[ -n "$found" ]] || while read -r name; do
         [[ -n "$name" ]] || continue
-        while IFS='|' read -r src dst; do
-            if [[ "$src" == "$project_dir" && "$dst" == /app/* ]]; then
-                found="$name"; workdir="$dst"; break 2
-            fi
-        done < <(pcmd inspect "$name" --format \
-            '{{range .Mounts}}{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null)
+        IFS='|' read -r src dst <<< "$(sandbox_project_mount "$name")"
+        if [[ "$src" == "$project_dir" && -n "$dst" ]]; then
+            found="$name"; workdir="$dst"; break
+        fi
     done < <(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}' 2>/dev/null)
 
     if [[ -z "$found" ]]; then
@@ -2562,3 +2559,4 @@ case "${1:-}" in
         do_run "$PROFILE" "$@"
         ;;
 esac
+
