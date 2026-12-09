@@ -1,5 +1,7 @@
 # dev-sandbox
 
+[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?branch=dev-1.1.4/badge.svg)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?branch=dev-1.1.4)
+
 **Run AI coding agents in isolated Podman containers, optionally with krun microVMs.**
 
 For Linux distributions with Podman support. Developed and tested on Fedora 44 (45).
@@ -223,6 +225,3 @@ Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 MIT © Tomaž Košmrlj
 
 Inspired by the [Fedora Magazine article on sandboxing AI agents with microVMs](https://fedoramagazine.org/sandbox-ai-coding-agents-with-microvms-on-fedora-linux/). Built through iterative pair programming with Claude (Anthropic).
-
-
-![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg)
