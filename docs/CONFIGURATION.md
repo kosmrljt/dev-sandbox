@@ -67,7 +67,7 @@ Who applies each variable, and where it ends up:
 | `DEV_DOTFILES` | container start | dev | `~/.local/etc` (local volume), written only if absent |
 | everything else | container start | — | `podman run` flags / container env (nothing stored) |
 
-Two consequences that trip people up (both handled in [Rebuilding](#rebuilding)):
+Consequences that trip people up (both handled in [Rebuilding](#rebuilding)):
 
 - `AGENTS` install into volume-mounted paths (`~/.local`, `~/.claude`), so the first
   run seeds the volume from the image; afterwards the **volume wins**. Updating an
@@ -90,9 +90,28 @@ RPM/dpkg. Next to each file the checksum of the last generated version is kept
 | unchanged since it was generated | updated to the new version (`▶ Updated …`) |
 | changed by you | **kept**; the new version is written as `<name>.new` (`⚠ … has your changes`) |
 
-To adopt a `.new`: compare (`diff startup.sh startup.sh.new`), merge what you want,
-or replace yours with it (`sudo mv startup.sh.new startup.sh`). The next start then
-treats the file as unchanged again only if it is identical to the generated version.
+To adopt a `.new`, inside the sandbox (sudo asks for the password shown in your host
+terminal at start):
+
+```bash
+cd /etc/sandbox                      # wrappers: /etc/sandbox/wrappers
+diff startup.sh startup.sh.new
+sudo mv startup.sh.new startup.sh    # take the new version; used from the next start
+```
+
+If you keep your own version instead, leave `<name>.new` in place — it stops the
+message. Better: take the generated file and move your additions to
+`startup.local.sh` / `privoxy/config.local`, so future updates apply on their own.
+
+Upgrading from dev-sandbox 1.1.3 or older: those versions kept no checksum, so each
+such file is updated once and the old one saved as `<name>.bak`
+(`▶ Updated … — previous version saved as <name>.bak`). If you had changed it,
+copy your changes from the `.bak` to `startup.local.sh` / `config.local`.
+
+A wrapper you remove from the config (e.g. you stop loading `_git-guard.sh`) stays in
+the volume and on `PATH`. Delete it:
+`sudo rm /etc/sandbox/wrappers/<name> /etc/sandbox/wrappers/.<name>.sha256`
+(or `clean --purge`).
 
 Your own additions can also go to separate files that are never generated:
 `/etc/sandbox/startup.local.sh` (sourced after `startup.sh`) and
@@ -152,9 +171,9 @@ Every setting follows the `DEFAULT_<NAME>` / `PROFILE_<profile>_<NAME>` pattern:
 |---|---|---|
 | `DNF` | `()` | Extra dnf packages for this profile (installed as root). |
 | `TOOLS` | `()` | Arbitrary root install commands at build time (e.g. `bash /opt/ctx/setup-root.sh`). |
-| `AGENTS` | `()` | Agent install commands, run as `dev` (e.g. `curl … | bash`). |
+| `AGENTS` | `()` | Agent install commands, run as `dev` (e.g. `curl … \| bash`). |
 
-**In-container behavior — written to a volume on first start**
+**In-container behavior — written to a volume at start** (see [generated files](#generated-files-in-the-rootconf-volume))
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -197,8 +216,8 @@ dev-sandbox --env KEY                        # forward KEY from the host
 | System (dnf) packages | the image | only by editing the profile and rebuilding |
 | Anything else outside `/app` and the mounted `~/…` paths | — | lost on exit (`--rm`) |
 
-`env.sh` is regenerated on every start, so it always reflects the current `ENV` /
-proxy / color settings.
+`/run/sandbox-env.sh` is written on every start (inside the container, not in a
+volume), so it always reflects the current `ENV` / proxy / color settings.
 
 ---
 
@@ -268,9 +287,9 @@ myconfig    → ~/.dev-sandbox/myconfig → ~/.dev-sandbox/myconfig.sh → ~/.de
 ./myconfig  → ./myconfig → ./myconfig.sh → ./myconfig.conf
 ```
 
-So `--config run_proxy` finds `~/.dev-sandbox/run_proxy.conf`, and `--config ./local`
+So `--config run_ssh_proxy` finds `~/.dev-sandbox/run_ssh_proxy.sh`, and `--config ./local`
 finds `./local.sh`. The current directory is never searched for a bare name: it is
-usually a project the agent can write to, and a planted `run_proxy.sh` there would
+usually a project the agent can write to, and a planted `run_ssh_proxy.sh` there would
 otherwise run on the host. The resolved file is printed as `Load /full/path`.
 
 ### Two types of config files
@@ -283,7 +302,7 @@ otherwise run on the host. The resolved file is printed as `Load /full/path`.
   - *container-side* via `ROOT_WRAPPERS` / `ROOT_STARTUP` — e.g. `configs/_git-guard.sh`
     intercepts `git` to block `push`, `tag`, branch creation, `reset --hard` and
     `clean -f`.
-  - *host-side* via [run hooks](#run-hooks-prepost-run) — e.g. `configs/run_proxy.sh`
+  - *host-side* via [run hooks](#run-hooks-prepost-run) — e.g. `configs/run_ssh_proxy.sh`
     (SSH SOCKS5 tunnel), `configs/bg_color.sh` (terminal background tint).
 
 Combine freely — `dev-sandbox --config devhw.sh --config _git-guard.sh` — and because
@@ -328,7 +347,7 @@ image rebuilds.
 - `ALL_PROFILES=(devhw)` makes a config self-contained (only its profile is offered);
   `ALL_PROFILES=(claude devhw research)` adds to the built-ins.
 - Keep secrets out of config files — forward them with `ENV_PASS` / `--env KEY`.
-- An add-on config should do nothing unless its trigger is present (e.g. `run_proxy`
+- An add-on config should do nothing unless its trigger is present (e.g. `run_ssh_proxy`
   only acts on `--proxy`), so it's safe to load by default.
 
 ---
@@ -382,26 +401,31 @@ dev-sandbox build [-f]                Build the profile image (-f: no cache)
 dev-sandbox info                      Show the resolved settings for a profile
 dev-sandbox profiles                  List configured profiles
 dev-sandbox ls                        List running sandboxes
+dev-sandbox exec [-s NAME] [cmd …]    Shell (or cmd) as dev in a running sandbox:
+                                      -s NAME from ls, default: this directory's
+dev-sandbox -- cmd …                  Start a new sandbox and run cmd instead of a shell
 dev-sandbox status                    Image/volume health and system info
 dev-sandbox clean [--purge]           Remove image (--purge: also volumes)
-dev-sandbox --version                 Print version
+dev-sandbox version | --version       Print version
 dev-sandbox help                      Full help
 
 -p <profile>            Select profile (default: first in ALL_PROFILES)
---config PATH           Source an external config/profile file (repeatable)
+--config NAME|PATH      Source a config/profile file (repeatable, or a,b,c;
+                        a bare NAME only from ~/.dev-sandbox)
 --krun | --no-krun      Force microVM / standard container
 --tsi                   Force TSI networking (bypasses passt/firewall)
 --ram MiB | --cpus N    Resource limits
 --force                 Kill an existing session for this directory and restart
 --net open | locked     Network mode
 --allow host:port       Allow one egress destination (repeatable → filtered)
---allow-dns [host[:p]]  Allow DNS resolution
+--allow-dns [IP[:p]]    Allow DNS (default auto = resolv.conf; a host name:
+                        --allow-dns=NAME)
 --proxy PORT            Route traffic via a host SOCKS5 proxy
 --run-privoxy | --no-privoxy
 --privoxy-socks host:p  Upstream SOCKS for Privoxy
 --ssh-port PORT         Enable sshd on a host port
 --ssh-key PATH          Install a public key for SSH
---env KEY=VALUE | --env KEY   Set / forward an environment variable (repeatable)
+--env KEY=VALUE | --env KEY   Set / forward an environment variable (repeatable; -e)
 ```
 
 ---
