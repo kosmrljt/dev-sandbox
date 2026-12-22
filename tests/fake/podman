@@ -1,0 +1,24 @@
+#!/bin/bash
+# Fake podman for level 1 tests. Records every call in $FAKE_LOG (one line:
+# the arguments) and answers just enough for dev-sandbox.sh to run.
+#
+# Behaviour switches (environment):
+#   FAKE_IMAGE_MISSING=1   "podman image exists" fails → dev-sandbox builds
+#   FAKE_RUN_RC=N          exit status of "podman run" (default 0)
+
+[[ "$1" == "--version" ]] && { echo "podman version 5.6.0"; exit 0; }
+
+# skip global flags (pcmd may add some) up to the subcommand
+while [[ "${1:-}" == --* ]]; do shift; done
+
+echo "$*" >> "${FAKE_LOG:-/dev/null}"
+
+case "${1:-}" in
+    image)
+        [[ "${2:-}" == exists ]] && exit "${FAKE_IMAGE_MISSING:-0}"
+        exit 0 ;;
+    container) exit 125 ;;          # "container inspect": no such container
+    ps)        exit 0 ;;            # no running containers
+    run)       exit "${FAKE_RUN_RC:-0}" ;;
+    *)         exit 0 ;;
+esac

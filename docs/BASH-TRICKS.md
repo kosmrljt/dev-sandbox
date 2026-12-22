@@ -1,6 +1,6 @@
 # Bash Tricks — Lessons from Building dev-sandbox
 
-Practical bash patterns discovered while building a ~1800 line single-file script.
+Practical bash patterns discovered while building a single-file script (~2600 lines).
 Each trick includes the problem it solves, the solution, and the gotcha that makes it non-obvious.
 
 ---
@@ -201,9 +201,9 @@ result=$((x + 10))            # 52
 ((x++))                       # x is now 43
 
 # String operations
-${#y}                         # 5 (length)
-${y^^}                        # HELLO (uppercase)
-${y,,}                        # hello (lowercase)
+echo "${#y}"                  # 5 (length)
+echo "${y^^}"                 # HELLO (uppercase)
+echo "${y,,}"                 # hello (lowercase)
 
 # No boolean type — use strings
 enabled=true
@@ -431,7 +431,17 @@ grep "pattern" file || true    # ignore failure
 if grep -q "pattern" file; then  # check in condition (immune)
     echo "found"
 fi
+
+# ((count++)) kills the script when count is 0:
+# the expression's value is the OLD value (0), and 0 means "false" → exit code 1
+count=0
+((count++))                    # script dies here
+count=$((count + 1))           # safe: an assignment always succeeds
 ```
+
+**`set -e` does not stop at:** commands in an `if`/`while` condition, and commands
+before the last `&&`/`||` in a list. It **does** stop when a function's last command
+fails — then the function returns non-zero and the caller dies (see trick #3).
 
 ---
 
@@ -485,15 +495,17 @@ profile="claude"
 **Solution:** Construct the reference with `[@]` and expand.
 
 ```bash
-local ref="PROFILE_${profile}_VOLUMES[@]"
-local vols=("${!ref}")
+ref="PROFILE_${profile}_VOLUMES[@]"
+vols=("${!ref}")
 
 for v in "${vols[@]}"; do
     echo "$v"
 done
 ```
 
-**Gotcha:** If the array doesn't exist, `"${!ref}"` gives an error under `set -u`. Safer approach — check with `declare -p` first:
+**Gotcha:** `"${!ref}"` can't tell a missing array from an empty one (in bash
+before 5.x a missing one is even an error under `set -u`). To fall back to a default
+only when the profile array doesn't exist, check with `declare -p` first:
 
 ```bash
 get_profile_array_ref() {
@@ -507,39 +519,52 @@ get_profile_array_ref() {
     fi
 }
 
-local vols=()
+vols=()
 get_profile_array_ref "claude" "VOLUMES" vols
 ```
 
-Yes, `eval` is used here. For indirect array assignment there's no clean alternative in bash.
+Yes, `eval` is used here. For indirect array assignment there's no clean alternative
+in bash (`declare -n` namerefs need bash 4.3+ and have their own traps). It is safe
+here only because the names are built by the script itself — **never `eval` text that
+comes from a user or a file.**
 
 ---
 
 ## 3. `set -euo pipefail` and the `&&` Trap
 
-**Problem:** `set -e` exits on any non-zero return. Seems safe, but:
+**Problem:** `cond && action` looks harmless under `set -e` — and on its own line it
+is: bash does not exit for a failing command before `&&`. The trap is when that line
+is the **last command of a function** (or of the script):
 
 ```bash
 set -e
 
-[[ "$mode" == "locked" ]] && enable_firewall
-# If mode is NOT "locked", the && returns exit code 1
-# set -e kills the script!
+setup_network() {
+    echo "configuring"
+    [[ "$mode" == "locked" ]] && enable_firewall    # last command
+}
+
+mode=open
+setup_network          # function returns 1 (the [[ ]] result) → script dies here
+echo "never printed"
 ```
 
-**Solution:** Always use `if/then/fi` instead of `&&` for conditional execution:
+**Solution:** use `if/then/fi` for conditional execution:
 
 ```bash
-# BAD — dies if condition is false
-[[ "$mode" == "locked" ]] && enable_firewall
-
-# GOOD — explicit if
-if [[ "$mode" == "locked" ]]; then
-    enable_firewall
-fi
+setup_network() {
+    echo "configuring"
+    if [[ "$mode" == "locked" ]]; then
+        enable_firewall
+    fi                  # an if whose condition is false returns 0
+}
 ```
 
-**Why:** `[[ false_condition ]] && action` returns the exit code of `[[` which is 1. Under `set -e`, any non-zero exit kills the script. `if/then/fi` is immune because bash treats the whole `if` construct as one statement.
+**Why:** a function returns the exit code of its last command. `[[ false ]] && x`
+returns 1 — harmless inside the function, but the *call* `setup_network` now fails,
+and that call is a normal command, so `set -e` exits. `if` with a false condition and
+no `else` returns 0, so it is always safe. The same goes for the last line of a
+script: its exit code becomes the script's exit code.
 
 ---
 
@@ -597,8 +622,9 @@ body="${entry#*|}"        # #!/bin/bash...
 
 ```bash
 ${var:-default}           # Use default if var is unset or empty
-${var:+alternative}       # Use alternative if var IS set
-${var:=default}           # Assign default if unset (side effect!)
+${var:+alternative}       # Use alternative if var is set AND non-empty
+${var:=default}           # Assign default if var is unset or empty (side effect!)
+# Without the colon (${var-default}, ${var+alt}) only "unset" counts, not "empty"
 
 # Practical use
 ssh_port="${SSH_PORT_OVERRIDE:-${profile_port:-0}}"
@@ -634,7 +660,7 @@ $cmd                              # Word splitting disaster
 **Solution:** Use arrays. Each element stays intact regardless of spaces:
 
 ```bash
-local flags=()
+flags=()
 flags+=(--name "${container_name}")
 flags+=(--hostname "${profile}-sandbox")
 
@@ -672,8 +698,7 @@ done
 **Join an array into a comma-separated string:**
 
 ```bash
-local arr=("host:1080" "host:22" "host:443")
-local joined
+arr=("host:1080" "host:22" "host:443")
 joined=$(IFS=','; echo "${arr[*]}")
 # host:1080,host:22,host:443
 ```
@@ -684,35 +709,38 @@ joined=$(IFS=','; echo "${arr[*]}")
 
 ## 8. Heredoc Nesting Problems
 
-**Problem:** Generating a file that itself generates a file.
+**Problem:** Generating a file that itself generates a file — a heredoc inside a
+heredoc. The delimiters are not the problem: a heredoc ends only at a line that is
+**exactly** its own delimiter (`EEOF`), so an inner `STARTUPEOF` line is just text
+for the outer one. The problem is **when `$` is expanded**:
 
 ```bash
-# Script generates entrypoint.sh which generates startup.sh
-# That's a heredoc writing a heredoc writing a heredoc
+name="world"
+cat > outer.sh << EOF          # unquoted: $ is expanded NOW, while writing outer.sh
+cat > inner.sh << 'IN'         # quoted: outer.sh writes inner.sh without expanding
+echo "hello ${name} from \$HOSTNAME"
+IN
+EOF
 
-cat > entrypoint.sh << 'EEOF'
-    cat > startup.sh << 'STARTUPEOF'    # This ends EEOF!
-    ...
-    STARTUPEOF
-EEOF
+bash outer.sh; cat inner.sh
+# echo "hello world from $HOSTNAME"
 ```
 
-The inner `STARTUPEOF` can confuse the outer heredoc. And if the inner heredoc content comes from a variable, quoting becomes a nightmare.
+- `${name}` was replaced when `outer.sh` was **generated** (unquoted `EOF`).
+- `\$HOSTNAME` lost its backslash at that level and stays `$HOSTNAME` — expanded
+  only when `inner.sh` **runs**.
 
-**Solution:** Use `echo` commands instead of nested heredocs:
+**Rules:**
+- A quoted delimiter (`<< 'EOF'` or `<< "EOF"`) expands nothing; unquoted expands
+  `$var`, `$(...)` and backticks.
+- Each **unquoted** level removes one backslash before `$`. Count the levels from the
+  outside in and escape accordingly.
+- The delimiter line must be exactly the delimiter — no indentation (with `<<-`,
+  leading **tabs** are allowed, not spaces).
 
-```bash
-cat > entrypoint.sh << 'EEOF'
-    {
-        echo "#!/bin/bash"
-        echo "xfwm4 &"
-        echo "xfdesktop &"
-        echo "wait"
-    } > startup.sh
-EEOF
-```
-
-No nesting, no delimiter conflicts, no quoting levels to track.
+**Simplest fix:** quote every level that needs no generation-time values. Where you
+need both, keep generation-time values in an unquoted level and escape the runtime
+ones — or write the innermost file with a few `echo`/`printf` lines instead.
 
 ---
 
@@ -806,7 +834,14 @@ trap cleanup EXIT INT TERM
 
 **EXIT** fires on normal exit, **INT** on Ctrl+C, **TERM** on `kill`. The `|| true` prevents the trap itself from failing under `set -e`.
 
-**Gotcha with `exec`:** `exec` replaces the current process. If you `exec` another command, the trap fires at that point (before the new process starts), not when the new process exits.
+**Gotcha with `exec`:** `exec` replaces the current shell with another program. The
+EXIT trap does **not** run — the shell that owned it is gone. If cleanup must happen,
+do it before `exec`, or run the command without `exec`.
+
+Other traps in dev-sandbox:
+- `trap '' TSTP` — ignore Ctrl+Z, so the user can't suspend `podman run` by accident.
+- `trap 'echo "✗ Firewall: setup failed" >&2' ERR` … `trap - ERR` — print a clear
+  message if any command between the two fails under `set -e`.
 
 ---
 
@@ -850,15 +885,19 @@ for d in /home/dev/.*/; do
     chown dev:dev "$d"           # Changes /home ownership!
 done
 
-# GOOD — skip . and ..
+# GOOD — skip . and .., and never follow a symlink as root
 for d in /home/dev/.*/; do
-    name=$(basename "$d")
-    if [[ "$name" == "." ]] || [[ "$name" == ".." ]]; then
-        continue
-    fi
-    chown dev:dev "$d"
+    d="${d%/}"                                   # "x/" would follow a symlink
+    case "$(basename "$d")" in .|..) continue ;; esac
+    [ -L "$d" ] && continue                      # planted symlink → skip
+    chown -h dev:dev "$d"                        # -h: change the link, not its target
 done
 ```
+
+Bash 5.2+ has `shopt globskipdots` on by default, so `.*` no longer matches `.` and
+`..` — but keep the check for older bash and `sh`. The symlink check matters when
+root walks directories another user can write to: a link `~/.x → /etc` would
+otherwise hand `/etc` to that user.
 
 ---
 
@@ -1000,30 +1039,40 @@ do_run() {
 
 ```bash
 podman run --rm -it \
-    --name claude-myproject-a1b2c3 \
+    --name claude-myproject--a1b2c3 \
     --hostname claude-sandbox \
+    --label dev-sandbox=1 \
+    --label dev-sandbox-profile=claude \
     --annotation run.oci.handler=krun \
     --annotation krun.ram_mib=4096 \
     --annotation krun.cpus=4 \
     -p 127.0.0.1:2228:22 \
     --tmpfs /var/log:rw,size=50m,mode=1777 \
-    --tmpfs /tmp:rw,size=200m,mode=1777 \
+    --tmpfs /tmp:rw,size=400m,mode=1777 \
     --security-opt label=disable \
+    --security-opt apparmor=unconfined \
+    --user root \
     --userns keep-id \
-    -v /home/tomaz/myproject:/app/myproject-a1b2c3 \
-    -v claude-sandbox-pip:/home/dev/.local \
+    -v /home/tomaz/myproject:/app/myproject--a1b2c3 \
+    -v claude-sandbox-local:/home/dev/.local \
     -v claude-sandbox-rootconf:/etc/sandbox \
     -v claude-sandbox-claude:/home/dev/.claude \
     -v claude-sandbox-cache:/home/dev/.cache \
-    -w /app/myproject-a1b2c3 \
+    -w /app/myproject--a1b2c3 \
     -e TERM=xterm-256color \
     -e COLORTERM=truecolor \
-    -e SANDBOX_SUDO_HASH='$6$salt$hash...' \
+    -e SANDBOX_SUDO_HASH \
     -e SANDBOX_SSHD=true \
     claude-sandbox-image
 ```
 
 15+ arguments, all conditional, all correct, no quoting issues.
+
+**Secrets go by name only.** `-e SANDBOX_SUDO_HASH` (no `=value`) tells podman to take
+the value from its own environment. The script does `export SANDBOX_SUDO_HASH=...`
+first, so the value never appears on the command line, where any local user could
+read it with `ps` for as long as the session runs. The same is done for `--env KEY`
+and `ENV_PASS`.
 
 ---
 
@@ -1052,27 +1101,43 @@ env_flags+=(-e "HTTP_PROXY=http://127.0.0.1:8118")
 podman run "${env_flags[@]}" image
 ```
 
-**Layer 2: Root entrypoint → env.sh → Dev user**
-The entrypoint writes all env vars to `/etc/sandbox/env.sh` using `printf '%q'` for safe serialization. The dev user's `bashrc.local` sources this file:
+**Layer 2: Root entrypoint → /run/sandbox-env.sh → every session**
+The entrypoint writes the env vars to `/run/sandbox-env.sh` with `printf '%q'` (safe
+serialization). `/run` is inside the container, not in a volume: each container has
+its own file, and it is gone when the container stops. A small file in the image's
+`/etc/profile.d/` loads it — Fedora's `/etc/bashrc` and `/etc/profile` source
+`/etc/profile.d/*.sh`, so a direct shell, `dev-sandbox exec`, SSH and `sudo -i` all
+get the same environment:
 
 ```bash
-# Entrypoint generates env.sh (safe serialization)
+# Entrypoint writes the env file (safe serialization)
 {
     printf 'export PATH=%q\n' "${PATH}"
     printf 'export CLAUDE_CONFIG_DIR=%q\n' "${CLAUDE_CONFIG_DIR}"
     # ... proxy vars, custom vars, etc.
-} > "${ROOTCONF}/env.sh"
+} > /run/sandbox-env.sh
+chown root:"${U}" /run/sandbox-env.sh
+chmod 0640 /run/sandbox-env.sh
 
-# Minimal runuser — env.sh handles the rest
-exec runuser -u "${U}" -- env HOME="${HOME}" TERM="${TERM}" LANG="${LANG}" "$@"
+# ... and the loader, also on every start
+cat > /etc/profile.d/zz-sandbox.sh << 'PROFEOF'
+[ -r /run/sandbox-env.sh ] && . /run/sandbox-env.sh
+unset SANDBOX_SUDO_HASH
+PROFEOF
+
+exec runuser -u "${U}" -- env HOME="${HOME}" PATH="${PATH}" TERM="${TERM}" \
+    COLORTERM="${COLORTERM:-}" LANG="${LANG}" "$@"
 ```
 
-`bashrc.local` sources env.sh, so both direct shell and SSH sessions get identical environment.
+`runuser` without `env -i` passes the container's environment on as well; sessions
+that don't inherit it (sshd and sudo start with a clean environment) get the same
+values from the file.
 
-`SANDBOX_SUDO_HASH` is intentionally NOT written to env.sh — dev user never sees the password hash.
+`SANDBOX_SUDO_HASH` is never written to the file, and the loader unsets it — the dev
+user never sees the password hash.
 
-**Layer 3: Custom variables via env.sh**
-Custom env vars from `--env` and profile `ENV`/`ENV_PASS` are serialized into env.sh:
+**Layer 3: Custom variables**
+Custom env vars from `--env` and profile `ENV`/`ENV_PASS` are added to the same file:
 
 ```bash
 # Host side (do_run): collect var names
@@ -1083,13 +1148,18 @@ env_flags+=(-e "SANDBOX_EXTRA_ENV=OLLAMA_HOST")
 if [ -n "${SANDBOX_EXTRA_ENV:-}" ]; then
     IFS=',' read -ra _EVARS <<< "${SANDBOX_EXTRA_ENV}"
     for _evar in "${_EVARS[@]}"; do
-        _val="$(printenv $_evar 2>/dev/null)" || true
-        [ -n "$_val" ] && printf 'export %s=%q\n' "$_evar" "$_val"
+        _val="$(printenv "$_evar" 2>/dev/null)" || true
+        if [ -n "$_val" ]; then                      # if, not && — see trick #3
+            printf 'export %s=%q\n' "$_evar" "$_val"
+        fi
     done
-fi >> "${ROOTCONF}/env.sh"
+fi >> /run/sandbox-env.sh
 ```
 
-**Why env.sh?** Single source of truth. Both direct shell and SSH sessions source the same file. No env vars leak that shouldn't — only what's explicitly written to env.sh is visible to the dev user.
+**Why one file?** Single source of truth: every kind of session loads the same file.
+Earlier versions kept it in the shared `/etc/sandbox` volume and loaded it from
+`bashrc.local`; two sessions of one profile then overwrote each other's values, and
+secrets stayed on disk.
 
 ---
 
@@ -1102,7 +1172,8 @@ fi >> "${ROOTCONF}/env.sh"
 ```bash
 generate_profile_dockerfile() {
     local profile="$1"
-    local phome=$(profile_home "$profile")
+    local phome
+    phome=$(profile_home "$profile")    # not "local x=$(...)" — see below
 
     # Read arrays via indirect reference
     local ref="PROFILE_${profile}_DNF[@]"
@@ -1111,7 +1182,8 @@ generate_profile_dockerfile() {
     # Build DNF line only if packages exist
     local dnf_line=""
     if [[ ${#extra_dnf[@]} -gt 0 ]] && [[ -n "${extra_dnf[0]:-}" ]]; then
-        local pkgs=$(printf '%s ' "${extra_dnf[@]}")
+        local pkgs
+        pkgs=$(printf '%s ' "${extra_dnf[@]}")
         dnf_line="RUN dnf install -y ${pkgs} && dnf clean all"
     fi
 
@@ -1120,10 +1192,15 @@ generate_profile_dockerfile() {
     local agents=("${!ref3}")
     local agent_runs=""
     for agent in "${agents[@]}"; do
-        local clean=$(echo "$agent" | sed 's/#.*//g' | tr '\n' ' ')
+        local clean
+        # strip comments (only at line start or after a space, so "${v#x}" and
+        # "page#anchor" survive), join lines, squeeze and trim spaces
+        clean=$(echo "$agent" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' \
+                | sed 's/  */ /g; s/^ //; s/ $//')
         if [ -n "$clean" ]; then
-            agent_runs="${agent_runs}RUN ${clean}\n"
-        fi
+            agent_runs="${agent_runs}RUN ${clean}
+"                                   # a real newline — "\n" in double quotes is
+        fi                          # a backslash and an n, not a newline
     done
 
     # Write Dockerfile
@@ -1143,9 +1220,16 @@ DEOF
 
 **Key patterns:**
 - `printf '%s '` joins array for DNF command line
-- `sed 's/#.*//g'` strips comments (commented agents are skipped)
+- `sed -E 's/(^|[[:space:]])#.*$//'` strips comments; a commented-out agent becomes
+  empty after trimming and is skipped
 - Heredoc with `DEOF` (unquoted) — variables are expanded
 - Empty `$dnf_line` results in a blank line, which is harmless
+- `local x; x=$(cmd)` instead of `local x=$(cmd)`: `local` itself always succeeds, so
+  in the one-line form a failing `cmd` goes unnoticed, even under `set -e`
+
+The real function also writes `ENTRYPOINT ["/usr/bin/tini", ...]` (a small init that
+reaps zombie processes and forwards signals), runs the profile's `TOOLS` as root, and
+copies an optional `ctx/` directory into the image.
 
 ---
 
@@ -1177,12 +1261,15 @@ exec "${HOME}/.claude/bin/claude" "$@"'
 
    cat > entrypoint.sh << EEOF
    ...
-   cat > /etc/sandbox/startup.sh << 'STARTUPEOF'
+   managed_write "\${ROOTCONF}/startup.sh" 0755 << 'STARTUPEOF'
    ${startup_content}            ← expands here (EEOF is unquoted)
    STARTUPEOF                    ← inner heredoc is quoted (no expansion)
    ...
    EEOF
 ```
+
+`managed_write` (see trick #21) reads the content from its standard input, so it
+takes a heredoc just like `cat >` did.
 
 **Why `EEOF` unquoted but `STARTUPEOF` quoted?**
 - `EEOF` (unquoted): We WANT variable expansion — `${startup_content}` must be replaced with actual content
@@ -1196,61 +1283,93 @@ for entry in "${wrappers[@]}"; do
     local wname="${entry%%|*}"
     local wbody="${entry#*|}"
     wrapper_init_block="${wrapper_init_block}
-    if [ ! -f \"\${ROOTCONF}/wrappers/${wname}\" ]; then
-        cat > \"\${ROOTCONF}/wrappers/${wname}\" << 'WRAPEOF'
+    managed_write \"\${ROOTCONF}/wrappers/${wname}\" 0755 << 'WRAPEOF'
 ${wbody}
-WRAPEOF
-    fi"
+WRAPEOF"
 done
 ```
 
 Note the escaping: `\"` because this code lives inside a double-quoted heredoc. `${wname}` and `${wbody}` expand at generation time (the right values). `\${ROOTCONF}` expands at runtime (inside the container).
 
-**When heredocs fail — the VNC xstartup case:**
+**The VNC xstartup case — four levels:**
 
-Three levels of quoting (script → entrypoint heredoc → startup string → xstartup heredoc) was one level too many. The `$()` in `eval $(dbus-launch)` got expanded at the wrong level. Solution: replace the innermost heredoc with echo commands:
+script → entrypoint heredoc (`EEOF`) → `startup.sh` (the profile's `ROOT_STARTUP`
+string) → `~/.vnc/xstartup`. An early version expanded the `$(...)` in
+`eval $(dbus-launch)` at the wrong level. It works once every level that needs no
+expansion is quoted: `ROOT_STARTUP` is a single-quoted string, so nothing inside it is
+touched by the script, and the innermost heredoc has a quoted delimiter:
 
 ```bash
-# Instead of heredoc in heredoc in heredoc:
-{
-    echo "#!/bin/bash"
-    echo "eval \$(dbus-launch --sh-syntax)"
-    echo "xfwm4 &"
-} > xstartup
+PROFILE_vncgui_ROOT_STARTUP='
+...
+runuser -u "${U}" -- tee "/home/${U}/.vnc/xstartup" >/dev/null <<"XSTARTUP"
+#!/bin/bash
+eval $(dbus-launch --sh-syntax)
+xfwm4 &
+XSTARTUP
+'
 ```
+
+`$(dbus-launch ...)` now runs only when `xstartup` runs. (`runuser ... tee` instead
+of `cat >`: the file lands in the dev user's volume, so it is written as that user —
+root never writes through a symlink the user could have planted there.)
 
 ---
 
-## 21. First-Run-Only Pattern
+## 21. Defaults That Respect User Edits
 
-**Problem:** Generate default config on first run, but never overwrite user edits.
+**Problem:** Generate default files on first run, let the user edit them — and still
+deliver fixes from a newer version of the script.
+
+**Simple version — first run only** (used for dotfiles such as `bashrc.local`):
 
 ```bash
-# Startup hook
-if [ ! -f "${ROOTCONF}/startup.sh" ]; then
-    cat > "${ROOTCONF}/startup.sh" << 'EOF'
-    # default content
-EOF
-    echo "▶ Generated startup.sh"
-fi
-
-# Wrappers
-if [ ! -f "${ROOTCONF}/wrappers/claude" ]; then
-    # generate
-fi
-
-# Dotfiles
 if [ ! -f "${HOME}/.local/etc/bashrc.local" ]; then
-    # generate
+    write_default_bashrc
 fi
 ```
 
-**Same pattern everywhere:** Check if file exists → generate only if missing. User edits persist in volumes. Deleting the volume resets to defaults.
+The user's edits always survive, but a newer default never arrives: fixing a bug in
+it means asking everyone to delete the file. That is why dev-sandbox uses the next
+version for `startup.sh`, the wrappers and the Privoxy config.
 
-This creates a clear contract:
-- First run: script generates defaults from config
-- Next runs: uses whatever is in the volume
-- Reset: `podman volume rm name` → next run regenerates
+**Config-file version — checksum of what we generated** (the way RPM and dpkg treat
+files in `/etc`). Next to each file keep the checksum of the version you wrote. On
+every start:
+
+```bash
+write_default() {     # write_default PATH   (new content on stdin)
+    local file="$1" sum new
+    sum="$(dirname "$file")/.$(basename "$file").sha256"
+    new=$(mktemp); cat > "$new"
+    if [ -f "$file" ] && cmp -s "$new" "$file"; then
+        :                                           # already current
+    elif [ ! -f "$file" ] || [ "$(sha256sum < "$file" | cut -d' ' -f1)" = "$(cat "$sum" 2>/dev/null)" ]; then
+        cat "$new" > "$file"                        # missing, or untouched by the user
+        rm -f "$file.new"
+    else
+        cp "$new" "$file.new"                       # user changed it: keep theirs
+        echo "⚠ $file has your changes — new version: $file.new"
+    fi
+    sha256sum < "$new" | cut -d' ' -f1 > "$sum"     # remember what we generated
+    rm -f "$new"
+}
+
+write_default /tmp/demo.conf <<< "version 1"        # created
+write_default /tmp/demo.conf <<< "version 2"        # untouched → updated
+echo "my line" >> /tmp/demo.conf
+write_default /tmp/demo.conf <<< "version 3"        # edited → kept, version 3 in .new
+```
+
+| The file is … | Result |
+|---|---|
+| missing | created |
+| unchanged since we wrote it | updated |
+| changed by the user | kept; the new version waits as `<name>.new` |
+
+The real `managed_write` in dev-sandbox adds two cases: a file written by an older
+version (no checksum yet) is updated once and kept as `<name>.bak`, and a `.new` that
+the user adopted with `mv` counts as unchanged again.
 
 ---
 
@@ -1260,22 +1379,22 @@ This creates a clear contract:
 |---|---|---|
 | 1 | `${!ref}` | Dynamic variable names |
 | 2 | `${!ref}` with `[@]` | Dynamic array names |
-| 3 | `if/then` not `&&` | Under `set -e` |
+| 3 | `if/then` not `&&` | Last command of a function under `set -e` |
 | 4 | Empty array expansion | Optional podman flags |
 | 5 | Parameter expansion | String splitting, defaults, tilde |
 | 6 | Arrays for commands | Building complex CLI invocations |
 | 7 | IFS split/join | CSV parsing, comma-joined strings |
-| 8 | Echo not heredoc | Nested file generation |
+| 8 | Quoted / unquoted heredoc levels | Nested file generation |
 | 9 | `--opt=val` parsing | User-friendly CLI |
 | 10 | `stat -c '%U'` | Conditional ownership fix |
 | 11 | `$'...'` colors | Consistent terminal output |
 | 12 | `trap EXIT` | Cleanup on any exit |
 | 13 | `${!ref+x}` | Distinguish unset from empty |
-| 14 | Skip `.` `..` | Safe glob iteration |
+| 14 | Skip `.` `..` and symlinks | Safe glob iteration as root |
 | 15 | Wrapper + global array | DRY podman invocations |
 | 16 | Profile name detection | Helpful error messages |
 | 17 | Multi-array assembly | Complex podman commands |
 | 18 | Env var layering | Controlled variable forwarding |
 | 19 | Config → Dockerfile | Generating build files from arrays |
 | 20 | Heredoc embedding | Config strings in generated scripts |
-| 21 | First-run-only | Idempotent defaults with user edits |
+| 21 | Checksum of generated file | Defaults that update but keep user edits |
