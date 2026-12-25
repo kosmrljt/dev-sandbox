@@ -31,7 +31,7 @@ check        "podman error on volumes: exit status"  test "$rc" -ne 0
 FAKE_IMAGE_MISSING=1 FAKE_VOLUME_RC=1 ds clean --purge >/dev/null; rc=$?
 check        "nothing to remove is fine"             test "$rc" -eq 0
 
-# a config that stages ctx/ only when it is missing (like configs/decompile.sh)
+# an older config that stages ctx/ itself, only when it is missing
 mkdir "$BASE/tool_src"; echo v1 > "$BASE/tool_src/setup.sh"
 cat > "$BASE/tool.sh" << 'EOF'
 _src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tool_src"

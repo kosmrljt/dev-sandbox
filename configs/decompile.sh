@@ -6,8 +6,8 @@
 # permission to inspect. The author assumes no responsibility for misuse.
 #
 # The scripts ship in ./decompile_src (next to this config). 
-# To refresh after editing ./decompile_src:  rm -rf ~/.dev-sandbox/decompile/ctx
-# (the next run re-stages, which changes ctx and triggers a rebuild).
+# After editing ./decompile_src: increase IMAGE_VERSION below and run
+#   dev-sandbox --config decompile.sh build
 #
 # Layout:
 #   <dir>/
@@ -21,16 +21,11 @@
 # Use:    dev-sandbox --config decompile.sh
 # Connect: VNC client -> 127.0.0.1:5901 (password $SANDBOX_VNC_PASS, default "sandbox").
 
-# --- Auto-stage into ctx/ only when it's missing (first run / after clean) -----
-_CONF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_CTX="${SANDBOX_BASE:-$HOME/.dev-sandbox}/decompile/ctx"
-if [[ ! -d "$_CTX" && -d "${_CONF_DIR}/decompile_src" ]]; then
-    mkdir -p "$_CTX"
-    cp -a "${_CONF_DIR}/decompile_src/." "$_CTX/"
-fi
-
 PROFILE_decompile_DESCRIPTION="RE sandbox — Ghidra via VNC, radare2, ilspycmd, python decompilers + Claude Code"
 PROFILE_decompile_COLOR="35"
+PROFILE_decompile_IMAGE_VERSION=1       # increase after changing decompile_src or the packages below
+# Copied into the image (/opt/ctx) at every build
+PROFILE_decompile_CTX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/decompile_src"
 PROFILE_decompile_USE_KRUN=false
 PROFILE_decompile_SSH_PORT=2232
 

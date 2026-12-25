@@ -88,7 +88,8 @@ fi
 SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
-VERSION="1.1.5"                         # dev-sandbox version
+VERSION="1.2.0"                         # dev-sandbox version
+IMAGE_VERSION=1                         # increase when a change needs new images (entrypoint, Dockerfile)
 
 # Base OS
 BASE_OS="fedora:44"
@@ -177,6 +178,8 @@ DEFAULT_RUN_PRIVOXY=false               # Privoxy HTTP proxy
 DEFAULT_PRIVOXY_SOCKS="host.containers.internal:1080"
 DEFAULT_RAM="${DEV_SANDBOX_RAM:-4096}"   # Override with: DEV_SANDBOX_RAM=8192 dev-sandbox
 DEFAULT_CPUS="${DEV_SANDBOX_CPUS:-}"    # Empty = no limit. Override with: DEV_SANDBOX_CPUS=8 dev-sandbox
+DEFAULT_CTX=""                          # Directory with files for the build, copied to /opt/ctx in the image
+DEFAULT_IMAGE_VERSION=""                # Profile's own image version, increase when its image must be rebuilt
 DEFAULT_COLOR="0"                       # Prompt color (0=default, 32=green, 31=red, 33=yellow, 34=blue)
 DEFAULT_ENV=()                          # Extra env vars set in container (KEY=VALUE)
 DEFAULT_ENV_PASS=()                     # Env vars passed through from host (KEY only, no values in script)
@@ -738,7 +741,14 @@ generate_profile_dockerfile() {
     local phome
     phome=$(profile_home "$profile")
 
-    local ctx_copy=""
+    # The profile's own files: a fresh copy for every build
+    local ctx_copy="" ctx_src
+    ctx_src=$(get_profile_var "$profile" CTX)
+    if [[ -n "$ctx_src" ]]; then
+        [[ -d "$ctx_src" ]] || { err "PROFILE_${profile}_CTX is not a directory: ${ctx_src}"; exit 1; }
+        rm -rf "${phome}/ctx"
+        cp -a "$ctx_src" "${phome}/ctx"
+    fi
     if [[ -d "${phome}/ctx" ]]; then
         ctx_copy="COPY ctx /opt/ctx"
     fi
@@ -947,97 +957,13 @@ STARTUPEOF
 ${wrapper_init_block}
 ${agent_wrapper_block}
 
-    # ── 4. Run startup hooks ──
-    if [ -f "\${ROOTCONF}/startup.sh" ]; then
-        ( set +e; source "\${ROOTCONF}/startup.sh" ) || \
-            echo "⚠ startup.sh exited non-zero — continuing"
-    fi
-    if [ -f "\${ROOTCONF}/startup.local.sh" ]; then
-        ( set +e; source "\${ROOTCONF}/startup.local.sh" ) || \
-            echo "⚠ startup.local.sh exited non-zero — continuing"
-    fi
-
-    # Install wrappers into PATH (symlinks → edits in the volume take effect live)
-    if [ -d "\${ROOTCONF}/wrappers" ]; then
-        for w in "\${ROOTCONF}/wrappers/"*; do
-            case "\$w" in *.bak|*.new) continue ;; esac
-            if [ -f "\$w" ]; then
-                chmod +x "\$w"
-                ln -sf "\$w" "/usr/local/bin/\$(basename "\$w")"
-            fi
-        done
-    fi
-
-    # ── 5. Dev dotfiles (from .local volume) ──
-    runuser -u "\${U}" -- mkdir -p "\${H}/.local/etc" || true
-${dotfiles_init_block}
-
-    # ── 6. SSH server ──
-    if [ "\${SANDBOX_SSHD:-}" = "true" ]; then
-        mkdir -p "\${ROOTCONF}/sshd"
-        if [ ! -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" ]; then
-            echo "▶ Generating SSH host keys ..."
-            ssh-keygen -t ed25519 -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" -N "" -q
-            ssh-keygen -t rsa -b 4096 -f "\${ROOTCONF}/sshd/ssh_host_rsa_key" -N "" -q
-        fi
-        cp "\${ROOTCONF}/sshd/ssh_host_"* /etc/ssh/ 2>/dev/null || true
-        chmod 600 /etc/ssh/ssh_host_*_key
-        chmod 644 /etc/ssh/ssh_host_*_key.pub
-
-        # Install SSH public key for passwordless auth
-        if [ -f "\${SANDBOX_SSH_KEY:-/dev/null}" ]; then
-            mkdir -p "\${H}/.ssh"
-            cp "\${SANDBOX_SSH_KEY}" "\${H}/.ssh/authorized_keys"
-            chmod 700 "\${H}/.ssh"
-            chmod 600 "\${H}/.ssh/authorized_keys"
-            chown -R "\${U}:\${U}" "\${H}/.ssh"
-            echo "▶ SSH key auth configured"
-        fi
-
-        # Enable TCP forwarding (required for VS Code Remote SSH)
-        mkdir -p /etc/ssh/sshd_config.d
-        echo "AllowTcpForwarding yes" > /etc/ssh/sshd_config.d/99-sandbox.conf
-
-        /usr/sbin/sshd -e
-        echo "▶ SSH server started"
-    fi
-
-    # ── 7. Privoxy (HTTP → SOCKS5 proxy) ──
-    if [ "\${SANDBOX_PRIVOXY:-}" = "true" ]; then
-        PRIVOXY_CONF="\${ROOTCONF}/privoxy"
-        mkdir -p "\${PRIVOXY_CONF}"
-
-        # Base config in the volume (yours to edit); the running config is put
-        # together in /run on every start: base + config.local + forward line
-        managed_write "\${PRIVOXY_CONF}/config" 0644 << 'PXYEOF'
-# Privoxy base config — edit freely; config.local is appended and the
-# SOCKS forward line (from --privoxy-socks) is added at start
-
-listen-address  127.0.0.1:8118
-toggle  1
-enable-remote-toggle  0
-enable-remote-http-toggle  0
-enable-edit-actions  0
-
-logdir /var/log/privoxy
-logfile privoxy.log
-debug  4096
-PXYEOF
-        SOCKS_DEST="\${SANDBOX_PRIVOXY_SOCKS:-host.containers.internal:1080}"
-        PRIVOXY_RUN=/run/sandbox-privoxy.conf
-        {
-            grep -v '^forward-socks5t' "\${PRIVOXY_CONF}/config"
-            [ -f "\${PRIVOXY_CONF}/config.local" ] && cat "\${PRIVOXY_CONF}/config.local"
-            echo "forward-socks5t / \${SOCKS_DEST} ."
-        } > "\${PRIVOXY_RUN}"
-
-        mkdir -p /var/log/privoxy
-        chown privoxy:privoxy /var/log/privoxy 2>/dev/null || true
-        privoxy --no-daemon "\${PRIVOXY_RUN}" &
-        echo "▶ Privoxy started (:8118 → SOCKS5 \${SOCKS_DEST})"
-    fi
-
-    # ── 8. Firewall (nftables) ──
+    # ── 4. Firewall (nftables) ──
+    # Before anything runs that dev could have prepared (startup hooks, SSH):
+    # a connection opened earlier would stay open.
+    # Allowed names always resolve to the addresses the firewall allows (also without DNS)
+    pin_host() {   # IP NAME
+        [ "\$1" = "\$2" ] || grep -qxF "\$1 \$2" /etc/hosts || echo "\$1 \$2" >> /etc/hosts
+    }
     if [ "\${SANDBOX_FIREWALL:-}" = "filtered" ]; then
         if command -v nft &>/dev/null; then
             nft add table inet filter 2>/dev/null || true
@@ -1077,6 +1003,7 @@ PXYEOF
                     if [ -n "\$_ips" ]; then
                         for _ip in \$_ips; do
                             nft add rule inet filter output ip daddr "\$_ip" tcp dport "\$_port" accept
+                            pin_host "\$_ip" "\$_host"
                         done
                         echo "▶ Firewall: allowed → \$_host:\$_port (" \$_ips ")"
                     else
@@ -1093,6 +1020,7 @@ PXYEOF
                     _ips=\$(getent ahostsv4 "\$_socks_host" | awk '{print \$1}' | sort -u)
                     for _ip in \$_ips; do
                         nft add rule inet filter output ip daddr "\$_ip" tcp dport "\$_socks_port" accept
+                        pin_host "\$_ip" "\$_socks_host"
                     done
                     if [ -n "\$_ips" ]; then
                         echo "▶ Firewall: SOCKS5 allowed → \$_socks_host:\$_socks_port"
@@ -1129,7 +1057,7 @@ PXYEOF
             trap - ERR
             echo "▶ Firewall: everything else blocked"
         else
-            echo "⚠ nftables not available — firewall not configured"
+            echo "✗ nftables not available — container stopped" >&2; exit 1
         fi
     elif [ "\${SANDBOX_FIREWALL:-}" = "locked" ]; then
         if command -v nft &>/dev/null; then
@@ -1144,8 +1072,98 @@ PXYEOF
             trap - ERR
             echo "▶ Firewall: locked — loopback only"
         else
-            echo "⚠ nftables not available — firewall not configured"
+            echo "✗ nftables not available — container stopped" >&2; exit 1
         fi
+    fi
+
+    # ── 5. Run startup hooks ──
+    if [ -f "\${ROOTCONF}/startup.sh" ]; then
+        ( set +e; source "\${ROOTCONF}/startup.sh" ) || \
+            echo "⚠ startup.sh exited non-zero — continuing"
+    fi
+    if [ -f "\${ROOTCONF}/startup.local.sh" ]; then
+        ( set +e; source "\${ROOTCONF}/startup.local.sh" ) || \
+            echo "⚠ startup.local.sh exited non-zero — continuing"
+    fi
+
+    # Install wrappers into PATH (symlinks → edits in the volume take effect live)
+    if [ -d "\${ROOTCONF}/wrappers" ]; then
+        for w in "\${ROOTCONF}/wrappers/"*; do
+            case "\$w" in *.bak|*.new) continue ;; esac
+            if [ -f "\$w" ]; then
+                chmod +x "\$w"
+                ln -sf "\$w" "/usr/local/bin/\$(basename "\$w")"
+            fi
+        done
+    fi
+
+    # ── 6. Dev dotfiles (from .local volume) ──
+    runuser -u "\${U}" -- mkdir -p "\${H}/.local/etc" || true
+${dotfiles_init_block}
+
+    # ── 7. SSH server ──
+    if [ "\${SANDBOX_SSHD:-}" = "true" ]; then
+        mkdir -p "\${ROOTCONF}/sshd"
+        if [ ! -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" ]; then
+            echo "▶ Generating SSH host keys ..."
+            ssh-keygen -t ed25519 -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" -N "" -q
+            ssh-keygen -t rsa -b 4096 -f "\${ROOTCONF}/sshd/ssh_host_rsa_key" -N "" -q
+        fi
+        cp "\${ROOTCONF}/sshd/ssh_host_"* /etc/ssh/ 2>/dev/null || true
+        chmod 600 /etc/ssh/ssh_host_*_key
+        chmod 644 /etc/ssh/ssh_host_*_key.pub
+
+        # Install SSH public key for passwordless auth
+        if [ -f "\${SANDBOX_SSH_KEY:-/dev/null}" ]; then
+            mkdir -p "\${H}/.ssh"
+            cp "\${SANDBOX_SSH_KEY}" "\${H}/.ssh/authorized_keys"
+            chmod 700 "\${H}/.ssh"
+            chmod 600 "\${H}/.ssh/authorized_keys"
+            chown -R "\${U}:\${U}" "\${H}/.ssh"
+            echo "▶ SSH key auth configured"
+        fi
+
+        # Enable TCP forwarding (required for VS Code Remote SSH)
+        mkdir -p /etc/ssh/sshd_config.d
+        echo "AllowTcpForwarding yes" > /etc/ssh/sshd_config.d/99-sandbox.conf
+
+        /usr/sbin/sshd -e
+        echo "▶ SSH server started"
+    fi
+
+    # ── 8. Privoxy (HTTP → SOCKS5 proxy) ──
+    if [ "\${SANDBOX_PRIVOXY:-}" = "true" ]; then
+        PRIVOXY_CONF="\${ROOTCONF}/privoxy"
+        mkdir -p "\${PRIVOXY_CONF}"
+
+        # Base config in the volume (yours to edit); the running config is put
+        # together in /run on every start: base + config.local + forward line
+        managed_write "\${PRIVOXY_CONF}/config" 0644 << 'PXYEOF'
+# Privoxy base config — edit freely; config.local is appended and the
+# SOCKS forward line (from --privoxy-socks) is added at start
+
+listen-address  127.0.0.1:8118
+toggle  1
+enable-remote-toggle  0
+enable-remote-http-toggle  0
+enable-edit-actions  0
+
+logdir /var/log/privoxy
+logfile privoxy.log
+debug  4096
+PXYEOF
+        SOCKS_DEST="\${SANDBOX_PRIVOXY_SOCKS:-host.containers.internal:1080}"
+        PRIVOXY_RUN=/run/sandbox-privoxy.conf
+        {
+            grep -v '^forward-socks5t' "\${PRIVOXY_CONF}/config"
+            [ -f "\${PRIVOXY_CONF}/config.local" ] && cat "\${PRIVOXY_CONF}/config.local"
+            echo "forward-socks5t / \${SOCKS_DEST} ."
+        } > "\${PRIVOXY_RUN}"
+
+        mkdir -p /var/log/privoxy
+        chown privoxy:privoxy /var/log/privoxy 2>/dev/null || true
+        privoxy --no-daemon "\${PRIVOXY_RUN}" &
+        echo "▶ Privoxy started (:8118 → SOCKS5 \${SOCKS_DEST})"
     fi
 
     # Environment file for all sessions of THIS container (direct, exec, SSH).
@@ -1245,6 +1263,16 @@ build_image() {   # STEP IMAGE DIR FORCE [podman args...]
     ok "${label} built: $(pcmd images --format '{{.Size}}' "$2" | head -n 1), $((t / 60)) min $((t % 60)) s"
 }
 
+# Version of a profile's image: IMAGE_VERSION, with "-N" if the profile has its own
+image_version() {
+    local own
+    own=$(get_profile_var "$1" IMAGE_VERSION)
+    echo "${IMAGE_VERSION}${own:+-$own}"
+}
+image_label() {   # IMAGE LABEL
+    pcmd image inspect --format "{{index .Config.Labels \"$2\"}}" "$1" 2>/dev/null || true
+}
+
 do_build() {
     local profile="$1" force="${2:-}"
 
@@ -1258,7 +1286,8 @@ do_build() {
     fi
 
     scaffold_profile "$profile"
-    build_image 2 "$(profile_image "$profile")" "$(profile_home "$profile")" "$force"
+    build_image 2 "$(profile_image "$profile")" "$(profile_home "$profile")" "$force" \
+        --label "dev-sandbox.image-version=$(image_version "$profile")" --label "dev-sandbox.version=${VERSION}"
 
     ok "Run with: dev-sandbox -p ${profile}"
     if pcmd volume exists "$(profile_vol_pip "$profile")" 2>/dev/null; then
@@ -1321,6 +1350,11 @@ do_run() {
         warn "Image not found. Building ..."
         check_prereqs            # only needed before a build; skipped when the image exists
         do_build "$profile"
+    fi
+    local built
+    built=$(image_label "$image_name" dev-sandbox.image-version)
+    if [[ "$built" != "$(image_version "$profile")" ]]; then
+        warn "Image ${image_name} is outdated (version ${built:-none}, now $(image_version "$profile")) — run build"
     fi
 
     local project_dir
@@ -1934,7 +1968,6 @@ do_clean() {   # PROFILE [--purge]
 
     info "Cleaning profile '${profile}' ..."
     remove_podman_object image "$(profile_image "$profile")" || failed=true
-    # ctx/ too: configs re-create it only when it is missing
     if [[ -d "$phome" ]]; then
         rm -rf "$phome" && ok "Removed: ${phome}/" || failed=true
     fi
@@ -2109,6 +2142,10 @@ do_status() {
     echo -n "  Profile: "
     if pcmd image exists "${image_name}" 2>/dev/null; then
         pcmd images "${image_name}" --format "{{.Repository}}:{{.Tag}}  {{.Size}}" 2>/dev/null | head -n 1
+        local built by
+        built=$(image_label "$image_name" dev-sandbox.image-version)
+        by=$(image_label "$image_name" dev-sandbox.version)
+        echo "           version ${built:-none} (now $(image_version "$profile")), built by dev-sandbox ${by:-before 1.2.0}"
     else
         echo "not built"
     fi

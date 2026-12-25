@@ -100,7 +100,7 @@ if [ "$build_rc" -ne 0 ]; then
 fi
 
 # a copy for --keep: p_clean.sh removes the originals
-[ "$keep" = false ] || cp -r "$DSTEST_DIR/build" "$DSTEST_DIR/generated"
+[ "$keep" = false ] || cp -R "$DSTEST_DIR/build" "$DSTEST_DIR/generated"
 
 if [ "$VERBOSE" = true ]; then
     B="$DSTEST_DIR/build"

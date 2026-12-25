@@ -37,5 +37,35 @@ check    "failed build: exit status"      test "$rc" -ne 0
 contains "failed build: says which image" "$out" "[1/2] dev-sandbox-base failed"
 check    "failed build: nothing started"  test -z "$(podman_run_args)"
 
+# CTX: copied fresh at every build, not at a start
+mkdir "$T/src"; echo v1 > "$T/src/setup.sh"
+echo "PROFILE_tool_CTX='$T/src'" >> "$T/home/.dev-sandbox/tool.sh"
+COPY="$T/home/.dev-sandbox/tool/ctx"
+ds --config tool -- true >/dev/null
+check    "CTX: a start does not copy it"  test ! -e "$COPY"
+ds --config tool build >/dev/null
+check    "CTX: build copies it"           grep -q v1 "$COPY/setup.sh"
+check    "… and adds it to the image"     grep -q '^COPY ctx /opt/ctx' "$T/home/.dev-sandbox/tool/Dockerfile"
+rm "$T/src/setup.sh"; echo v2 > "$T/src/new.sh"
+ds --config tool build >/dev/null
+check    "CTX: next build has the new files" grep -q v2 "$COPY/new.sh"
+check    "… and not the removed ones"     test ! -e "$COPY/setup.sh"
+rm -r "$T/src"
+refused  "CTX: missing directory is an error" "is not a directory" --config tool build
+mkdir "$T/src"
+
+# image version: written at build, compared at start
+now=$(sed -n 's/^IMAGE_VERSION=\([0-9]*\).*/\1/p' "$SCRIPT")
+echo 'PROFILE_tool_IMAGE_VERSION=3' >> "$T/home/.dev-sandbox/tool.sh"
+: > "$FAKE_LOG"
+ds --config tool build >/dev/null
+contains "build writes the image version"      "$(cat "$FAKE_LOG")" "--label dev-sandbox.image-version=$now-3 "
+contains "build writes the dev-sandbox version" "$(cat "$FAKE_LOG")" "--label dev-sandbox.version=$(ds version | sed 's/.*v//')"
+contains "image without a version: warning"    "$(ds --config tool -- true)" "outdated (version none, now $now-3)"
+contains "older profile version: warning"      "$(FAKE_IMAGE_VERSION=$now-2 ds --config tool -- true)" "outdated (version $now-2, now $now-3)"
+not_contains "current version: no warning"     "$(FAKE_IMAGE_VERSION=$now-3 ds --config tool -- true)" "outdated"
+not_contains "profile without its own version" "$(FAKE_IMAGE_VERSION=$now ds -- true)" "outdated"
+contains "status shows both versions"          "$(FAKE_IMAGE_VERSION=$now FAKE_BUILT_BY=1.2.0 ds status)" "version $now (now $now), built by dev-sandbox 1.2.0"
+
 teardown
 summary

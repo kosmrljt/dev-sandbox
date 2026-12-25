@@ -172,6 +172,8 @@ Every setting follows the `DEFAULT_<NAME>` / `PROFILE_<profile>_<NAME>` pattern:
 | `DNF` | `()` | Extra dnf packages for this profile (installed as root). |
 | `TOOLS` | `()` | Arbitrary root install commands at build time (e.g. `bash /opt/ctx/setup-root.sh`). |
 | `AGENTS` | `()` | Agent install commands, run as `dev` (e.g. `curl … \| bash`). |
+| `CTX` | *(empty)* | Directory with files for the build, available as `/opt/ctx` — see [Staging files](#staging-files-into-the-image-ctx). |
+| `IMAGE_VERSION` | *(empty)* | The profile's own image version. Increase it when the image must be rebuilt — see [Image version](#image-version). |
 
 **In-container behavior — written to a volume at start** (see [generated files](#generated-files-in-the-rootconf-volume))
 
@@ -342,11 +344,21 @@ POST_RUN_HOOKS+=(_my_post)
 
 ### Staging files into the image (`ctx/`)
 
-If a `ctx/` directory sits next to the profile (`~/.dev-sandbox/<profile>/ctx`), the
-build adds `COPY ctx /opt/ctx`, so real script files can be baked in and called from
-`TOOLS` / `AGENTS` (e.g. `TOOLS=("bash /opt/ctx/setup-root.sh")`). A config can stage
-it on load (`cp -a mysrc/. ctx/`); changing `ctx/` changes the build context, so the
-image rebuilds.
+`PROFILE_<name>_CTX` names a directory with your own files. Every `build` copies it
+afresh to `~/.dev-sandbox/<profile>/ctx` and from there into the image as `/opt/ctx`,
+so real script files can be called from `TOOLS` / `AGENTS`:
+
+```bash
+PROFILE_mytool_CTX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mytool_src"   # next to the config
+PROFILE_mytool_TOOLS=("bash /opt/ctx/setup-root.sh")
+```
+
+Edit the files in the source directory, never the copy. Unchanged files come from the
+build cache. The directory must contain the files themselves: symlinks that lead out of
+it do not work in the image.
+
+Without `CTX`, an existing `~/.dev-sandbox/<profile>/ctx` is used as it is (older configs
+that copy it themselves). Such a config has to refresh it, or run `clean` before `build`.
 
 ### Tips
 
@@ -359,6 +371,26 @@ image rebuilds.
 ---
 
 ## Rebuilding
+
+### Image version
+
+An image is not rebuilt by itself when the script or a config changes. Every profile
+image therefore carries a version, and a start warns when it is not the current one:
+
+```
+⚠ Image decompile-sandbox-image is outdated (version 1-1, now 1-2) — run build
+```
+
+The version is `IMAGE_VERSION` in `dev-sandbox.sh` (increased when the entrypoint or the
+Dockerfile changes), followed by the profile's own `PROFILE_<name>_IMAGE_VERSION` if it
+has one. Both are independent of the dev-sandbox version. `dev-sandbox -p <name> status`
+shows the version of the image and the dev-sandbox version that built it.
+
+Volumes have no version: they hold your data and are never replaced by a rebuild.
+Generated files in them are updated at the next start (see
+[generated files](#generated-files-in-the-rootconf-volume)).
+
+### What needs a rebuild
 
 What a change needs depends on where it lands (see [Build model](#build-model)):
 

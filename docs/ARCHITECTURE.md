@@ -26,10 +26,12 @@ Base image is built once and shared. Profile images add agent-specific packages 
 | `--allow [host:]port` | Only specified destinations, everything else blocked |
 | `--proxy PORT` | All traffic through SOCKS proxy on host |
 
-With `--allow`, nftables rejects all outbound except loopback and allowed destinations (a blocked connection fails at once — "Connection refused" — instead of hanging; without `--allow-dns` a host name already fails with "Could not resolve host"). When Privoxy is enabled with `forward-socks5t`, DNS queries also go through the SOCKS proxy. Use `--allow-dns` to optionally allow direct DNS.
+With `--allow`, nftables rejects all outbound except loopback and allowed destinations (a blocked connection fails at once — "Connection refused" — instead of hanging; names other than the allowed ones fail with "Could not resolve host" unless `--allow-dns` is used). When Privoxy is enabled with `forward-socks5t`, DNS queries also go through the SOCKS proxy. Use `--allow-dns` to optionally allow direct DNS.
 
-- Host names are resolved once at start, to all their IPv4 addresses. If a CDN changes its IPs during a long session, restart the sandbox. There are no IPv6 rules: IPv6 is blocked.
+- Host names are resolved once at start, to all their IPv4 addresses, and written to `/etc/hosts` in the sandbox: an allowed name always leads to an address the firewall allows. If a CDN changes its IPs during a long session, restart the sandbox. There are no IPv6 rules: IPv6 is blocked.
 - **Privoxy is not limited by `--allow`.** Through `127.0.0.1:8118` the sandbox reaches whatever the SOCKS proxy reaches. With `--proxy` that is the point; next to your own `--allow` list it is a second way out (a warning is printed).
+
+- The firewall is set up before the startup hooks and SSH. A hook (`ROOT_STARTUP`, `startup.local.sh`) that downloads something only works if the destination is allowed.
 
 ### Allow formats
 

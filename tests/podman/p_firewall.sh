@@ -64,4 +64,39 @@ contains "server 1 refused"                       "$out" "server1=blocked(7)"
 contains "server 2 refused"                       "$out" "server2=blocked(7)"
 contains "loopback works"                         "$out" "loopback=works"
 
+# Only the firewall setup finds "allowed.test": this getent comes before the real
+# one for root, other programs ask /etc/hosts and DNS as usual.
+cat > "$DSTEST_DIR/getent" << EOF
+#!/bin/bash
+[ "\$2" != allowed.test ] || set -- "\$1" $HOST
+exec /usr/bin/getent "\$@"
+EOF
+chmod 755 "$DSTEST_DIR/getent"
+cat > "$DSTEST_DIR/names.sh" << EOF
+PROFILE_dstest_PODMAN_ARGS=(-v "$DSTEST_DIR/getent:/usr/local/sbin/getent:ro")
+EOF
+
+step "--allow NAME:PORT: the name works in the sandbox without DNS"
+out=$(inside --config "$DSTEST_DIR/names.sh" --allow "allowed.test:$P1" << EOF
+grep allowed.test /etc/hosts
+echo "name=\$(curl -s --noproxy '*' --max-time 5 http://allowed.test:$P1/)"
+echo "port2=\$(curl -s --noproxy '*' --max-time 5 http://allowed.test:$P2/ || echo "blocked(\$?)")"
+EOF
+)
+contains "server 1 answers under its name"        "$out" "name=hello"
+contains "server 2 refused"                       "$out" "port2=blocked(7)"
+
+step "Startup hooks run behind the firewall"
+cat > "$DSTEST_DIR/hook.sh" << EOF
+PROFILE_dstest_ROOT_STARTUP='
+curl -s --noproxy "*" --max-time 5 -o /dev/null http://$HOST:$P1/ && echo "hook=open" || echo "hook=blocked"'
+EOF
+# the hook is part of the image: build with it, afterwards without it again
+ds --config "$DSTEST_DIR/hook.sh" build > /dev/null
+out=$(inside <<< true)
+contains "open network: the hook connects"        "$out" "hook=open"
+out=$(inside --net locked <<< true)
+contains "--net locked: the hook is blocked"      "$out" "hook=blocked"
+ds build > /dev/null
+
 echo; summary

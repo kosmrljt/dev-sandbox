@@ -16,7 +16,7 @@ check what would have been passed to `podman run`. Run them as a normal user.
 | `t_entrypoint.sh` | the generated `entrypoint.sh` of each profile is valid bash and has no host values leaked into it (escaping in the generator) |
 | `t_config.sh` | `--config`: a bare name only from `~/.dev-sandbox`, never from the project; not taken from the arguments of a command |
 | `t_args.sh` | unknown arguments, invalid profile values and bad `--allow` are refused |
-| `t_build.sh` | `build`: both steps shown, names of the tools, failure stops the build |
+| `t_build.sh` | `build`: both steps shown, names of the tools, failure stops the build, `CTX`, image version |
 | `t_clean.sh` | `clean` / `--purge`: the right profile, staged `ctx/`, failures reported |
 | `t_session.sh` | active session and `--force`, `exec` with krun, failed start, options without effect |
 | `t_start.sh` | refused start directories, symlinked name, crun version check, `research` network |
@@ -54,7 +54,7 @@ them, `--keep` leaves the directory in place.
 | File | Checks |
 |---|---|
 | `p_start.sh` | user, project, host files hidden, exit status, what survives a restart; krun: own kernel |
-| `p_firewall.sh` | `--allow` and `--net locked` against two real servers on the host |
+| `p_firewall.sh` | `--allow` and `--net locked` against two real servers on the host; allowed names, order of firewall and startup hooks |
 | `p_session.sh` | SSH, sudo password, `ls`, `exec`, second start refused |
 | `p_clean.sh` | `clean` / `--purge` with real images and volumes |
 
