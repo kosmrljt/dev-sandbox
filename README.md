@@ -1,6 +1,6 @@
 # dev-sandbox
 
-[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Amain)
+[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Adevelop)
 
 **Run AI coding agents in isolated Podman containers, optionally with krun microVMs.**
 
@@ -36,13 +36,13 @@ sudo dnf install podman crun-krun libkrun passt
 sudo apt install podman crun
 
 # Install
-curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/dev-sandbox.sh
+curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/dev-sandbox.sh
 chmod +x ~/.local/bin/dev-sandbox
 
 # Optionally install new profiles
 mkdir -p ~/.dev-sandbox
-curl -L https://github.com/kosmrljt/dev-sandbox/archive/refs/heads/main.tar.gz \
-  | tar xz -C ~/.dev-sandbox --strip-components=2 dev-sandbox-main/configs
+curl -L https://github.com/kosmrljt/dev-sandbox/archive/refs/heads/develop.tar.gz \
+  | tar xz -C ~/.dev-sandbox --strip-components=2 dev-sandbox-develop/configs
 
 # Run from your project directory
 cd ~/my-project
