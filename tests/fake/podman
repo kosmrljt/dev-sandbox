@@ -8,6 +8,9 @@
 #   FAKE_RUN_RC=N          exit status of "podman run" (default 0)
 #   FAKE_RUNTIME=PATH      runtime reported by "podman info" (default crun)
 #   FAKE_LIVE=NAME         running container listed by "podman ps"
+#   FAKE_STATE=STATE       a container with the sandbox's name exists (running, …)
+#   FAKE_DIR=PATH          its project directory (default: the current one)
+#   FAKE_HANDLER=krun      it is a krun session; FAKE_PORT=N: its SSH port
 #   FAKE_PS_RC=N           exit status of "podman ps" (default 0)
 #   FAKE_VOLUME_RC=N       exit status of "volume exists" (1 = missing, 125 = error)
 #   FAKE_VOLUME_RM_RC=N    exit status of "volume rm" (2 = in use)
@@ -23,7 +26,13 @@ case "${1:-}" in
     image)
         [[ "${2:-}" == exists ]] && exit "${FAKE_IMAGE_MISSING:-0}"
         exit 0 ;;
-    container) exit 125 ;;          # "container inspect": no such container
+    container) [[ -n "${FAKE_STATE:-}" ]] || exit 125      # "container inspect": none
+               echo "$FAKE_STATE" ;;
+    inspect)   case "$*" in
+                   *Mounts*)      echo "${FAKE_DIR:-$PWD}|/app/test" ;;
+                   *Annotations*) echo "${FAKE_HANDLER:-}" ;;
+               esac ;;
+    port)      [[ -z "${FAKE_PORT:-}" ]] || echo "127.0.0.1:$FAKE_PORT" ;;
     volume)
         [[ "${2:-}" == exists ]] && exit "${FAKE_VOLUME_RC:-0}"
         [[ "${2:-}" == rm ]] && exit "${FAKE_VOLUME_RM_RC:-0}"

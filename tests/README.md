@@ -18,6 +18,7 @@ check what would have been passed to `podman run`. Run them as a normal user.
 | `t_args.sh` | unknown arguments, invalid profile values and bad `--allow` are refused |
 | `t_build.sh` | `build`: both steps shown, names of the tools, failure stops the build |
 | `t_clean.sh` | `clean` / `--purge`: the right profile, staged `ctx/`, failures reported |
+| `t_session.sh` | active session and `--force`, `exec` with krun, failed start, options without effect |
 | `t_start.sh` | refused start directories, symlinked name, crun version check, `research` network |
 | `t_cli.sh` | options → `podman run` arguments: exit status of `-- cmd`, secrets by name only, `--allow-dns`, warnings |
 

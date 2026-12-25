@@ -1539,6 +1539,7 @@ do_run() {
         # Expand ~ in path
         ssh_key="${ssh_key/#\~/$HOME}"
         if [[ -n "$ssh_key" ]] && [[ -f "$ssh_key" ]]; then
+            ssh_key=$(realpath "$ssh_key")      # podman takes a relative path for a volume name
             if grep -q 'PRIVATE KEY' "$ssh_key" 2>/dev/null; then
                 err "SSH key ${ssh_key} is a PRIVATE key — use the .pub file"
                 exit 1
@@ -1553,6 +1554,8 @@ do_run() {
         elif [[ -n "$ssh_key" ]]; then
             warn "SSH key not found: ${ssh_key}"
         fi
+    elif [[ -n "$SSH_KEY_OVERRIDE" ]]; then
+        warn "--ssh-key has no effect: SSH is off (add --ssh-port)"
     fi
 
     # Privoxy
@@ -1583,6 +1586,8 @@ do_run() {
         env_flags+=(-e "https_proxy=http://127.0.0.1:8118")
         env_flags+=(-e "NO_PROXY=localhost,127.0.0.1")
         privoxy_label=":8118 → SOCKS5 ${forward_socks}"
+    elif [[ -n "$PRIVOXY_SOCKS_OVERRIDE" ]]; then
+        warn "--privoxy-socks has no effect: Privoxy is off (add --run-privoxy)"
     fi
 
     # Network mode (effective_net already set above for passt decision)
@@ -1663,31 +1668,27 @@ do_run() {
     echo -e "  ${GREEN}sudo:${NC} ${sudo_pass}   (also the SSH password for user dev)"
     echo ""
 
-    # Check if session is already active on this directory
-    if pcmd ps --format "{{.Names}}" 2>/dev/null | grep -c "^${container_name}$" >/dev/null; then
-        if [[ "$FORCE_RUN" == "true" ]]; then
-            warn "Killing active session: ${container_name}"
-            pcmd rm -f "${container_name}" 2>/dev/null || true
-        else
-            err "Session already active: ${container_name}"
-            err "Use --force to kill and restart, or dev-sandbox ls to see all sessions"
-            exit 1
-        fi
-    else
-        # Clean up a leftover container with the same name — only if it is
-        # really stopped (a failed "podman ps" must never kill a live session)
-        local old_state
-        old_state=$(pcmd container inspect --format '{{.State.Status}}' "${container_name}" 2>/dev/null || true)
-        case "$old_state" in
-            "") ;;                                            # none
-            exited|created|configured|stopped)
-                pcmd rm "${container_name}" >/dev/null 2>&1 || true ;;
-            *)
-                err "Container ${container_name} exists (state: ${old_state})"
+    # A container with this name: remove it if stopped, otherwise only with --force
+    local old_state old_dir
+    old_state=$(pcmd container inspect --format '{{.State.Status}}' "${container_name}" 2>/dev/null || true)
+    case "$old_state" in
+        "") ;;
+        exited|created|configured|stopped)
+            pcmd rm "${container_name}" >/dev/null 2>&1 || true ;;
+        *)
+            old_dir=$(sandbox_project_mount "$container_name" | cut -d'|' -f1)
+            if [[ -n "$old_dir" && ! "$old_dir" -ef "$project_dir" ]]; then
+                err "Session ${container_name} belongs to another project: ${old_dir}"
+                err "Close it, or change the name in ${SANDBOX_NAME_FILE}"
+                exit 1
+            elif [[ "$FORCE_RUN" != "true" ]]; then
+                err "Session already active: ${container_name} (${old_state})"
                 err "Use --force to kill and restart, or dev-sandbox ls to see all sessions"
-                exit 1 ;;
-        esac
-    fi
+                exit 1
+            fi
+            warn "Killing active session: ${container_name}"
+            pcmd rm -f "${container_name}" >/dev/null 2>&1 || true ;;
+    esac
 
     # Note if another container with same profile is running (shared volumes)
     local other_sessions
@@ -1757,7 +1758,11 @@ do_run() {
     || run_rc=$?
 
     echo ""
-    ok "Shell closed. Changes in ${project_dir} saved."
+    if [[ $run_rc -eq 125 || $run_rc -eq 126 ]]; then      # podman / OCI runtime error
+        err "Sandbox could not be started (exit status ${run_rc}), see the error above"
+    else
+        ok "Shell closed. Changes in ${project_dir} saved."
+    fi
     return "$run_rc"      # exit status of the shell / of "-- cmd"
 }
 
@@ -1802,7 +1807,7 @@ do_list() {
 
     if [[ "$found" == true ]]; then
         echo ""
-        echo "  Attach another shell: dev-sandbox exec -s <name>"
+        echo "  Attach another shell: dev-sandbox exec -s <name>   (krun: only with --ssh-port)"
     else
         echo "  No running sandboxes"
     fi
@@ -1870,7 +1875,8 @@ do_exec() {
         local ssh_addr
         ssh_addr=$(pcmd port "$found" 22/tcp 2>/dev/null | head -1 || true)
         if [[ -z "$ssh_addr" ]]; then
-            err "${found}: krun session without SSH port — cannot connect"
+            err "${found} was started without SSH, which krun needs for a second shell"
+            err "Now: run tmux in its first terminal. Next time: start it with --ssh-port 2222 or --no-krun"
             exit 1
         fi
         local remote="exec bash -l"
@@ -1878,7 +1884,8 @@ do_exec() {
             remote="exec$(printf ' %q' "$@")"
         fi
         [[ -n "$workdir" ]] && remote="cd $(printf '%q' "$workdir") && ${remote}"
-        ssh -t -p "${ssh_addr##*:}" -o StrictHostKeyChecking=accept-new \
+        # -a -x: never forward your SSH agent or X11 into the sandbox
+        ssh -a -x -t -p "${ssh_addr##*:}" -o StrictHostKeyChecking=accept-new \
             "dev@${ssh_addr%:*}" "$remote"
         return
     fi

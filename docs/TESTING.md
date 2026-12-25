@@ -437,7 +437,7 @@ cd ~/my-project && dev-sandbox
 
 # Terminal 2: Try to start another on the same directory
 cd ~/my-project && dev-sandbox
-# ✗ Session already active: claude-my-project-5a6f3f
+# ✗ Session already active: claude-my-project-5a6f3f (running)
 # ✗ Use --force to kill and restart, or dev-sandbox ls to see all sessions
 
 # Force restart

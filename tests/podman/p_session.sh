@@ -41,6 +41,14 @@ out=$(ds -- true); rc=$?
 check    "stops with an error"                    test "$rc" -ne 0
 contains "says why"                               "$out" "Session already active"
 
+step "--force does not stop a session of another project with the same name"
+mkdir -p "$DSTEST_DIR/copy/.dev-sandbox"
+echo "${name#dstest-}" > "$DSTEST_DIR/copy/.dev-sandbox/name"
+out=$(PROJ="$DSTEST_DIR/copy" ds --force -- true); rc=$?
+check    "stops with an error"                    test "$rc" -ne 0
+contains "names the other project"                "$out" "belongs to another project: $PROJ"
+contains "that session is still running"          "$(pm ps --format '{{.Names}}')" "$name"
+
 step "End of the session"
 session_stop
 check    "no container is left"                   test -z "$(pm ps -aq --filter label=dev-sandbox-profile=dstest)"
