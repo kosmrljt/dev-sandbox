@@ -20,8 +20,47 @@ check what would have been passed to `podman run`. Run them as a normal user.
 | `t_start.sh` | refused start directories, symlinked name, crun version check, `research` network |
 | `t_cli.sh` | options → `podman run` arguments: exit status of `-- cmd`, secrets by name only, `--allow-dns`, warnings |
 
-Not covered here (manual, see [docs/TESTING.md](../docs/TESTING.md)): building
-images, krun, SSH, VNC, Privoxy with a real SOCKS proxy.
+Not covered at any level (manual, see [docs/TESTING.md](../docs/TESTING.md)): the
+real profiles and their agents, VNC, Privoxy with a real SOCKS proxy.
+
+## Level 2: real podman (local)
+
+```bash
+bash tests/podman/run.sh                          # all, standard container
+bash tests/podman/run.sh --krun                   # the same tests in a krun microVM
+bash tests/podman/run.sh p_firewall.sh            # one file
+bash tests/podman/run.sh -v --rebuild p_start.sh  # show everything, from the Dockerfile on
+bash tests/podman/run.sh --help                   # all options
+```
+
+What `run.sh` does:
+
+```
+dev-sandbox.sh build  (with test-profile.sh)
+    build/base/Dockerfile        → image dstest-base            packages, user dev, sudo, SSH
+    build/dstest/Dockerfile      → image dstest-sandbox-image   base + entrypoint.sh
+p_*.sh, one after the other
+    step → start a sandbox → run a small script in it → check its output
+cleanup
+    containers, volumes and generated files are removed, the images stay
+```
+
+The Dockerfiles are generated into a temporary directory; in normal use the same
+files are in `~/.dev-sandbox/base/` and `~/.dev-sandbox/<profile>/`. `--verbose` prints
+them, `--keep` leaves the directory in place.
+
+| File | Checks |
+|---|---|
+| `p_start.sh` | user, project, host files hidden, exit status, what survives a restart; krun: own kernel |
+| `p_firewall.sh` | `--allow` and `--net locked` against two real servers on the host |
+| `p_session.sh` | SSH, sudo password, `ls`, `exec`, second start refused |
+| `p_clean.sh` | `clean` / `--purge` with real images and volumes |
+
+Needed: podman, `script` (util-linux; on newer Fedora the package `util-linux-script`),
+python3 and an SSH client. Everything is named `dstest*`: your images, volumes and
+`~/.dev-sandbox` profiles are not touched. After changing the base image part of
+`dev-sandbox.sh` use `--rebuild`. `run.sh` in this directory (level 1) does not start
+these tests.
 
 ## Writing a test
 

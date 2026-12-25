@@ -1,0 +1,67 @@
+#!/bin/bash
+# firewall: real connections from the sandbox to two servers on the host
+source "$(dirname "$0")/lib.sh"
+
+# Two small web servers on the host. They answer every request with "hello" and
+# are reachable from your network while this test runs; they serve nothing else.
+P1=$(free_port); P2=$(free_port)
+python3 - "$P1" "$P2" << 'EOF' &
+import sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Hello(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"hello")
+    def log_message(self, *args): pass
+for port in sys.argv[1:]:
+    threading.Thread(target=ThreadingHTTPServer(("", int(port)), Hello).serve_forever).start()
+EOF
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null' EXIT
+
+# The sandbox reaches the host under this name
+HOST=host.containers.internal
+
+# try.sh, used by all steps: connect to both servers. Prints "hello" or
+# "blocked(N)", N = exit status of curl (7 = connection refused, 28 = timeout)
+cat > "$PROJ/try.sh" << EOF
+try() { r=\$(curl -s --noproxy '*' --max-time 5 "http://$HOST:\$1/") && echo "\$r" || echo "blocked(\$?)"; }
+echo "server1=\$(try $P1)"
+echo "server2=\$(try $P2)"
+EOF
+show "try.sh" < "$PROJ/try.sh"
+
+step "Open network: both servers answer"
+out=$(inside <<< 'bash try.sh')
+contains "server 1 reachable"                     "$out" "server1=hello"
+contains "server 2 reachable"                     "$out" "server2=hello"
+if [[ "$out" != *"server1=hello"* ]]; then
+    echo "  The sandbox cannot reach the host at all, the results below mean nothing."
+fi
+
+step "--allow HOST:PORT: only server 1"
+out=$(inside --allow "$HOST:$P1" <<< 'bash try.sh')
+contains "server 1 reachable"                     "$out" "server1=hello"
+contains "server 2 refused"                       "$out" "server2=blocked(7)"
+
+step "--allow :PORT: only the port of server 2, on any host"
+out=$(inside --allow ":$P2" <<< 'bash try.sh')
+contains "server 1 refused"                       "$out" "server1=blocked(7)"
+contains "server 2 reachable"                     "$out" "server2=hello"
+
+step "--net locked: nothing outside, and dev cannot switch it off"
+out=$(inside --net locked << 'EOF'
+nft flush ruleset 2>/dev/null && echo "flush=done" || echo "flush=denied"
+bash try.sh
+
+# a server inside the sandbox must still work
+python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &
+sleep 1
+curl -s --noproxy '*' -o /dev/null http://127.0.0.1:8000/ && echo "loopback=works"
+EOF
+)
+contains "dev cannot remove the firewall"         "$out" "flush=denied"
+contains "server 1 refused"                       "$out" "server1=blocked(7)"
+contains "server 2 refused"                       "$out" "server2=blocked(7)"
+contains "loopback works"                         "$out" "loopback=works"
+
+echo; summary
