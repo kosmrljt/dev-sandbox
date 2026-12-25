@@ -14,7 +14,10 @@ check what would have been passed to `podman run`. Run them as a normal user.
 |---|---|
 | `t_syntax.sh` | `bash -n` and `shellcheck` of the script |
 | `t_entrypoint.sh` | the generated `entrypoint.sh` of each profile is valid bash and has no host values leaked into it (escaping in the generator) |
-| `t_config.sh` | `--config`: a bare name only from `~/.dev-sandbox`, never from the project |
+| `t_config.sh` | `--config`: a bare name only from `~/.dev-sandbox`, never from the project; not taken from the arguments of a command |
+| `t_args.sh` | unknown arguments, invalid profile values and bad `--allow` are refused |
+| `t_clean.sh` | `clean` / `--purge`: the right profile, staged `ctx/`, failures reported |
+| `t_start.sh` | refused start directories, symlinked name, crun version check, `research` network |
 | `t_cli.sh` | options → `podman run` arguments: exit status of `-- cmd`, secrets by name only, `--allow-dns`, warnings |
 
 Not covered here (manual, see [docs/TESTING.md](../docs/TESTING.md)): building
@@ -35,6 +38,7 @@ summary                                 # prints totals, fails if anything faile
 ```
 
 Helpers (`lib.sh`): `check`, `contains`, `not_contains` (assertions), `ds` (run
-the script), `podman_run_args` (last `podman run` call), `script_lib` (the
+the script), `started`, `refused` (run it and expect a start / an error without
+any change), `podman_run_args` (last `podman run` call), `script_lib` (the
 script's functions without its main part, e.g. for `generate_entrypoint`).
 Name new files `t_*.sh`; `run.sh` picks them up.

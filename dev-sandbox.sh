@@ -579,7 +579,7 @@ check_prereqs() {
     fi
 
     if [[ "$(effective_krun "$PROFILE")" == "true" ]]; then
-        if crun --version 2>/dev/null | grep -q '+LIBKRUN'; then
+        if crun --version 2>/dev/null | grep -c '+LIBKRUN' >/dev/null; then
             ok "crun + libkrun"
         else
             err "crun-krun not installed: sudo dnf install crun-krun"
@@ -1710,7 +1710,7 @@ do_run() {
     echo ""
 
     # Check if session is already active on this directory
-    if pcmd ps --format "{{.Names}}" 2>/dev/null | grep -q "^${container_name}$"; then
+    if pcmd ps --format "{{.Names}}" 2>/dev/null | grep -c "^${container_name}$" >/dev/null; then
         if [[ "$FORCE_RUN" == "true" ]]; then
             warn "Killing active session: ${container_name}"
             pcmd rm -f "${container_name}" 2>/dev/null || true
@@ -1744,7 +1744,7 @@ do_run() {
 
     # Check for port conflicts
     if [[ "$ssh_port" != "0" ]] && [[ -n "$ssh_port" ]]; then
-        if ss -tlnp 2>/dev/null | grep -q ":${ssh_port} "; then
+        if ss -tlnp 2>/dev/null | grep -c ":${ssh_port} " >/dev/null; then
             err "Port ${ssh_port} already in use"
             err "Another sandbox running? Check: dev-sandbox ls"
             exit 1

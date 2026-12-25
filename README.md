@@ -124,7 +124,7 @@ All flags: `dev-sandbox help`
 
 - **Podman 4.x+** 
 - **crun-krun** + **libkrun** — optional, for krun microVM mode. Without them, use `--no-krun` for standard containers
-- **passt** — needed in krun mode (networking for `--allow`, `--net locked` and sessions without SSH)
+- **passt** — needed in krun mode (networking for `--allow`, `--net locked` and sessions without SSH); `--allow` and `--net locked` in krun mode need crun 1.27.1+
 
 In krun mode, crun-krun, libkrun and passt are checked before an image is built (`build`, `info`, or the first start).
 
@@ -190,7 +190,7 @@ dev-sandbox --config _git-guard.sh                     # policy for all profiles
 dev-sandbox --config devhw.sh --config _git-guard.sh   # combine both
 ```
 
-Config files given by name are loaded from `~/.dev-sandbox/`; a file elsewhere needs a path (`--config ./my.sh`). Install the included examples:
+Config files given by name are loaded from `~/.dev-sandbox/`; a file elsewhere needs a path (`--config ~/my-configs/my.sh`). Files inside the current project are refused: the sandbox could change them, and they run on the host. Install the included examples:
 
 ```bash
 mkdir -p ~/.dev-sandbox

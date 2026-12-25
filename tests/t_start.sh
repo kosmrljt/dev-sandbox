@@ -1,0 +1,45 @@
+#!/bin/bash
+# Checks before a start: project directory, sandbox name, crun version
+source "$(dirname "$0")/lib.sh"
+setup
+
+# directories that would expose the home directory or credentials
+mkdir -p "$T/home/.ssh" "$T/home/work/app"
+ln -s "$T/home" "$T/homelink"
+PROJ="$T/home"      refused "home directory refused"         "home directory"   -- true
+PROJ="$T/homelink"  refused "link to home refused"           "home directory"   -- true
+PROJ="$T"           refused "parent of home refused"         "home directory"   -- true
+PROJ=/              refused "/ refused"                      "home directory"   -- true
+PROJ="$T/home/.ssh" refused "hidden directory in home refused" "hidden directory" -- true
+PROJ="$T/home/work/app" started "project below home works"   -- true
+
+# a symlinked name file would show the content of any host file in the sandbox
+echo "secret-token" > "$T/secret"
+mkdir "$PROJ/.dev-sandbox"; ln -s "$T/secret" "$PROJ/.dev-sandbox/name"
+refused "symlinked .dev-sandbox/name refused" "symbolic links" -- true
+rm -r "$PROJ/.dev-sandbox"
+mkdir "$T/elsewhere"; ln -s "$T/elsewhere" "$PROJ/.dev-sandbox"
+refused "symlinked .dev-sandbox refused" "symbolic links" -- true
+rm "$PROJ/.dev-sandbox"
+
+# krun.use_passt needs crun 1.27.1: without it the firewall has no effect
+for v in 1.9 1.26 1.27; do
+    FAKE_CRUN=$v refused "crun $v + --net locked refused" "cannot be enforced" --net locked -- true
+    FAKE_CRUN=$v refused "crun $v + --allow refused"      "cannot be enforced" --allow a.b:443 -- true
+done
+for v in 1.27.1 1.28 1.100 2.0 1.27.1.0.0.3-abcd; do
+    FAKE_CRUN=$v started "crun $v + --net locked works" --net locked -- true
+done
+contains     "old crun + open network warns"       "$(FAKE_CRUN=1.26 ds -- true)" "no passt support"
+not_contains "old crun + SSH (TSI): no warning"    "$(FAKE_CRUN=1.26 ds --ssh-port 45871 -- true)" "no passt support"
+FAKE_CRUN=1.26 started "old crun + --no-krun --net locked works" --no-krun --net locked -- true
+FAKE_CRUN_FEATURES=+SECCOMP refused "crun without libkrun refused" "not crun with libkrun" -- true
+printf '#!/bin/sh\necho "runc version 1.3.0"\n' > "$T/bin/runc"; chmod +x "$T/bin/runc"
+FAKE_RUNTIME=runc refused "podman with runc refused" "not crun with libkrun" -- true
+
+# the profile for untrusted agents is not on the open network
+ds -p research -- true >/dev/null
+contains "research: firewall on by default" "$(podman_run_args)" "SANDBOX_FIREWALL=filtered"
+
+teardown
+summary

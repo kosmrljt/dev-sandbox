@@ -510,21 +510,29 @@ Colors reset automatically when you exit — your host prompt returns to normal.
 
 ```bash
 dev-sandbox clean
-# ✓ Image claude-sandbox-image removed
-# ⚠ Volumes not removed (contain data):
-#   podman volume rm claude-sandbox-local claude-sandbox-rootconf
-#   ...
+# ▶ Cleaning profile 'claude' ...
+# ✓ Removed image: claude-sandbox-image
+# ✓ Removed: /home/you/.dev-sandbox/claude/
+# ⚠ Volumes not removed (contain data): claude-sandbox-local claude-sandbox-rootconf ...
+# ⚠ Use: dev-sandbox -p claude clean --purge
+# ✓ Profile 'claude' cleaned.
 ```
+
+Nothing is removed while a session of the profile is running. For another profile
+put `-p` first: `dev-sandbox -p agy clean`.
 
 ### Full purge (remove everything)
 
 ```bash
 dev-sandbox clean --purge
-# ✓ Image claude-sandbox-image removed
-# ✓ Volume claude-sandbox-local removed
-# ✓ Volume claude-sandbox-rootconf removed
-# ✓ Volume claude-sandbox-claude removed
-# ✓ Volume claude-sandbox-cache removed
+# ▶ Cleaning profile 'claude' ...
+# ✓ Removed image: claude-sandbox-image
+# ✓ Removed: /home/you/.dev-sandbox/claude/
+# ✓ Removed volume: claude-sandbox-local
+# ✓ Removed volume: claude-sandbox-rootconf
+# ✓ Removed volume: claude-sandbox-claude
+# ✓ Removed volume: claude-sandbox-cache
+# ✓ Profile 'claude' cleaned.
 ```
 
 ### Manual cleanup with podman

@@ -279,18 +279,24 @@ validation. It can therefore define `PROFILE_<name>_*` variables, override any
 ### Config file lookup
 
 The name is resolved as given, then with `.sh` and `.conf` appended. A **bare name**
-is looked up in `~/.dev-sandbox/` only; a **path** (`./x`, `../x`, `/abs/x`) is used as
+is looked up in `~/.dev-sandbox/` only; a **path** (`../x`, `/abs/x`) is used as
 given:
 
 ```
 myconfig    → ~/.dev-sandbox/myconfig → ~/.dev-sandbox/myconfig.sh → ~/.dev-sandbox/myconfig.conf
-./myconfig  → ./myconfig → ./myconfig.sh → ./myconfig.conf
+../myconfig → ../myconfig → ../myconfig.sh → ../myconfig.conf
 ```
 
-So `--config run_ssh_proxy` finds `~/.dev-sandbox/run_ssh_proxy.sh`, and `--config ./local`
-finds `./local.sh`. The current directory is never searched for a bare name: it is
+So `--config run_ssh_proxy` finds `~/.dev-sandbox/run_ssh_proxy.sh`, and `--config ../local`
+finds `../local.sh`. The current directory is never searched for a bare name: it is
 usually a project the agent can write to, and a planted `run_ssh_proxy.sh` there would
 otherwise run on the host. The resolved file is printed as `Load /full/path`.
+
+For the same reason a config **inside the current project** is refused, also by path
+or through a symlink. Keep configs in `~/.dev-sandbox/`.
+
+Put `--config` (like all options) before the command. After `--` or a command it is
+passed on: in `dev-sandbox -- npx eslint --config ./x.js` it belongs to eslint.
 
 ### Two types of config files
 
@@ -370,8 +376,8 @@ Commands:
 ```bash
 dev-sandbox -p <profile> build        # rebuild profile (and base if missing)
 dev-sandbox -p <profile> build -f     # rebuild without cache (--no-cache; rebuilds base too)
-dev-sandbox -p <profile> clean        # remove the image (volumes kept)
-dev-sandbox -p <profile> clean --purge # remove the image AND all volumes
+dev-sandbox -p <profile> clean        # remove the image and build files, ctx/ included (volumes kept)
+dev-sandbox -p <profile> clean --purge # the same AND all volumes
 ```
 
 To refresh one dotfile without purging the whole profile, delete just that file from
@@ -405,7 +411,7 @@ dev-sandbox exec [-s NAME] [cmd …]    Shell (or cmd) as dev in a running sandb
                                       -s NAME from ls, default: this directory's
 dev-sandbox -- cmd …                  Start a new sandbox and run cmd instead of a shell
 dev-sandbox status                    Image/volume health and system info
-dev-sandbox clean [--purge]           Remove image (--purge: also volumes)
+dev-sandbox clean [--purge]           Remove image and build files (--purge: also volumes)
 dev-sandbox version | --version       Print version
 dev-sandbox help                      Full help
 

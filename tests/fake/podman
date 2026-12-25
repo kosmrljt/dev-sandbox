@@ -5,6 +5,11 @@
 # Behaviour switches (environment):
 #   FAKE_IMAGE_MISSING=1   "podman image exists" fails → dev-sandbox builds
 #   FAKE_RUN_RC=N          exit status of "podman run" (default 0)
+#   FAKE_RUNTIME=PATH      runtime reported by "podman info" (default crun)
+#   FAKE_LIVE=NAME         running container listed by "podman ps"
+#   FAKE_PS_RC=N           exit status of "podman ps" (default 0)
+#   FAKE_VOLUME_RC=N       exit status of "volume exists" (1 = missing, 125 = error)
+#   FAKE_VOLUME_RM_RC=N    exit status of "volume rm" (2 = in use)
 
 [[ "$1" == "--version" ]] && { echo "podman version 5.6.0"; exit 0; }
 
@@ -18,7 +23,13 @@ case "${1:-}" in
         [[ "${2:-}" == exists ]] && exit "${FAKE_IMAGE_MISSING:-0}"
         exit 0 ;;
     container) exit 125 ;;          # "container inspect": no such container
-    ps)        exit 0 ;;            # no running containers
+    volume)
+        [[ "${2:-}" == exists ]] && exit "${FAKE_VOLUME_RC:-0}"
+        [[ "${2:-}" == rm ]] && exit "${FAKE_VOLUME_RM_RC:-0}"
+        exit 0 ;;
+    info)      echo "${FAKE_RUNTIME:-crun}" ;;
+    ps)        [[ -n "${FAKE_LIVE:-}" ]] && echo "$FAKE_LIVE"
+               exit "${FAKE_PS_RC:-0}" ;;
     run)       exit "${FAKE_RUN_RC:-0}" ;;
     *)         exit 0 ;;
 esac
