@@ -50,6 +50,13 @@ rm "$T/src/setup.sh"; echo v2 > "$T/src/new.sh"
 ds --config tool build >/dev/null
 check    "CTX: next build has the new files" grep -q v2 "$COPY/new.sh"
 check    "… and not the removed ones"     test ! -e "$COPY/setup.sh"
+
+# CTX with setup/: goes in before TOOLS, the other files after them
+mkdir "$T/src/setup"; echo x > "$T/src/setup/install.sh"
+ds --config tool build >/dev/null
+order=$(grep -oE '^(COPY ctx[^ ]*|USER dev)' "$T/home/.dev-sandbox/tool/Dockerfile" | tr '\n' ',')
+check    "CTX: setup/ first, the rest last" test "$order" = "COPY ctx-setup,USER dev,COPY ctx,"
+check    "… and only once"                test ! -e "$COPY/setup"
 rm -r "$T/src"
 refused  "CTX: missing directory is an error" "is not a directory" --config tool build
 mkdir "$T/src"
@@ -66,6 +73,18 @@ contains "older profile version: warning"      "$(FAKE_IMAGE_VERSION=$now-2 ds -
 not_contains "current version: no warning"     "$(FAKE_IMAGE_VERSION=$now-3 ds --config tool -- true)" "outdated"
 not_contains "profile without its own version" "$(FAKE_IMAGE_VERSION=$now ds -- true)" "outdated"
 contains "status shows both versions"          "$(FAKE_IMAGE_VERSION=$now FAKE_BUILT_BY=1.2.0 ds status)" "version $now (now $now), built by dev-sandbox 1.2.0"
+
+# configs/decompile.sh: one step per part of RE_PARTS
+rm -r "$T/src"; cp -R "$REPO_DIR/configs/decompile.sh" "$REPO_DIR/configs/decompile_src" "$T/home/.dev-sandbox/"
+sed -i 's/^RE_PARTS=.*/RE_PARTS="dotnet cv"/' "$T/home/.dev-sandbox/decompile.sh"
+: > "$FAKE_LOG"
+ds --config decompile build >/dev/null
+parts=$(grep -oE 'setup-root.sh [a-z]+' "$T/home/.dev-sandbox/decompile/Dockerfile" | cut -d' ' -f2 | tr '\n' ' ')
+check    "decompile: the selected parts"  test "$parts" = "ghidra dotnet cv "
+check    "… every one cleans /tmp"        test "$(grep -cE 'setup-root.sh [a-z]+ && rm -rf /tmp/' "$T/home/.dev-sandbox/decompile/Dockerfile")" -eq 3
+contains "… are in the image version"    "$(cat "$FAKE_LOG")" "-dotnet+cv "
+sed -i 's/^RE_PARTS=.*/RE_PARTS="dotnet foo"/' "$T/home/.dev-sandbox/decompile.sh"
+refused  "decompile: unknown part"        "unknown part 'foo'" --config decompile build
 
 teardown
 summary

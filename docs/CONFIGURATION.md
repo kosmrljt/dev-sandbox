@@ -358,6 +358,11 @@ Edit the files in the source directory, never the copy. Unchanged files come fro
 build cache. The directory must contain the files themselves: symlinks that lead out of
 it do not work in the image.
 
+A subdirectory `setup/` is treated separately: only it is in the image (as
+`/opt/ctx/setup`) when `TOOLS` and `AGENTS` run, everything else is added afterwards.
+Put the installation scripts there; a change to any other file then does not install
+the tools again. `configs/decompile.sh` is an example.
+
 Without `CTX`, an existing `~/.dev-sandbox/<profile>/ctx` is used as it is (older configs
 that copy it themselves). Such a config has to refresh it, or run `clean` before `build`.
 

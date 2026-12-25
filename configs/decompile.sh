@@ -9,21 +9,44 @@
 # After editing ./decompile_src: increase IMAGE_VERSION below and run
 #   dev-sandbox --config decompile.sh build
 #
-# Layout:
-#   <dir>/
-#     decompile.conf
-#     decompile_src/          <- source of truth (survives `clean`)
-#       setup-root.sh
-#       scripts/  (decompile-init, ghidra-mcp-up, td32-import, exportjson.sh, ...)
-#       init/     (CLAUDE.md, .mcp.json, skills/ - copied into a project by decompile-init)
-#       docs/  vendor/
+# Layout of ./decompile_src:
+#   setup/     setup-root.sh (installs the tools), versions.env, vendor/
+#   scripts/   re, decompile-init, ghidra-mcp-up, ... (linked to /usr/local/bin)
+#   init/      CLAUDE.md, .mcp.json, skills/ - copied into a project by decompile-init
+#   docs/
+# A change in setup/ installs the tools again; a change elsewhere builds in seconds.
 #
 # Use:    dev-sandbox --config decompile.sh
 # Connect: VNC client -> 127.0.0.1:5901 (password $SANDBOX_VNC_PASS, default "sandbox").
 
+# ── What to install ──────────────────────────────────────────────────────────
+# Always: Ghidra + PyGhidra, Java, the VNC desktop (XFCE, Geany), radare2, gdb, binwalk,
+#   exiftool, upx, innoextract, unshield, cabextract, yq, and the Python packages pefile,
+#   capstone, lief, unicorn, duckdb.
+#
+# Optional, names for RE_PARTS:
+#   dotnet  ilspycmd + .NET runtime          C# source from .NET programs
+#   python  pycdc, pyinstxtractor            source from Python programs packed as .exe
+#   mcp     GhidraMCP (built with Maven)     Claude works in the open Ghidra
+#   web     Chromium (no window), jsdom,     Claude checks the pages it generates
+#           Playwright
+#   cv      OpenCV, SciPy, matplotlib,       programs that process images and video, OCR
+#           ffmpeg, tesseract
+#   jadx    jadx                             Java and Android programs (.jar, .apk)
+#   cutter  Cutter                           second disassembler with a window
+#   imhex   ImHex                            hex editor with a window
+#
+# Then run build. Add a part at the end of the list: only the new one is installed.
+RE_PARTS="dotnet python mcp web"
+
+# pinned: versions from decompile_src/setup/versions.env, known to work
+# latest: newest versions; the image records them in /opt/versions.env
+RE_VERSIONS="pinned"
+
 PROFILE_decompile_DESCRIPTION="RE sandbox — Ghidra via VNC, radare2, ilspycmd, python decompilers + Claude Code"
 PROFILE_decompile_COLOR="35"
-PROFILE_decompile_IMAGE_VERSION=1       # increase after changing decompile_src or the packages below
+# Increase the number after changing decompile_src or the packages below
+PROFILE_decompile_IMAGE_VERSION="2-${RE_PARTS// /+}"
 # Copied into the image (/opt/ctx) at every build
 PROFILE_decompile_CTX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/decompile_src"
 PROFILE_decompile_USE_KRUN=false
@@ -37,22 +60,23 @@ PROFILE_decompile_DNF=(
     gdk-pixbuf2 shared-mime-info
     gtk-update-icon-cache desktop-file-utils hicolor-icon-theme adwaita-icon-theme
     geany
-    file binutils radare2 binwalk perl-Image-ExifTool
-    maven
-    libicu
-    ffmpeg-free tesseract tesseract-langpack-fra
-    libxkbcommon mesa-libGL mesa-libEGL libglvnd-opengl
     java-25-openjdk
+    file binutils radare2 binwalk perl-Image-ExifTool
     gdb upx innoextract unshield cabextract
     patchelf
-    chromium-headless
 )
-
-# ROOT stage (before USER dev) — installs the RE toolchain into the image, so a
-# rebuild refreshes it. Nothing is written to ~/.local at build.
-PROFILE_decompile_TOOLS=(
-    "bash /opt/ctx/setup-root.sh && rm -rf /tmp/* /tmp/.[!.]* "
-)
+# ROOT stage (before USER dev): one step, and so one layer, for every part.
+# Nothing is written to ~/.local at build.
+PROFILE_decompile_TOOLS=()
+_re_latest=""       # latest: a new step every day, otherwise the build cache is used
+[[ "$RE_VERSIONS" != latest ]] || _re_latest=" RE_DATE=$(date +%F)"
+for _part in ghidra ${RE_PARTS//ghidra/}; do
+    grep -q "^part_${_part}()" "${PROFILE_decompile_CTX}/setup/setup-root.sh" \
+        || { err "decompile.sh: unknown part '${_part}' in RE_PARTS"; exit 1; }
+    PROFILE_decompile_TOOLS+=("# ${_part}
+        RE_VERSIONS=${RE_VERSIONS}${_re_latest} bash /opt/ctx/setup/setup-root.sh ${_part}
+        && rm -rf /tmp/* /tmp/.[!.]*")
+done
 
 # DEV stage (as dev) — Claude Code via its native installer into ~/.local/bin.
 PROFILE_decompile_AGENTS=(
@@ -82,7 +106,12 @@ PROFILE_decompile_PODMAN_ARGS=(
     --tmpfs /var/log:rw,size=50m,mode=1777
 )
 
-PROFILE_decompile_ROOT_STARTUP="${PROFILE_vncgui_ROOT_STARTUP}"
+PROFILE_decompile_ROOT_STARTUP='
+for s in /opt/ctx/scripts/*; do
+    [ -x "$s" ] || chmod 755 "$s"
+    ln -sf "$s" /usr/local/bin/
+done
+'"${PROFILE_vncgui_ROOT_STARTUP}"
 
 # Set as the sole and default profile for this config
 ALL_PROFILES=(decompile)

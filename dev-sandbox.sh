@@ -155,11 +155,6 @@ BASE_EXTERNAL_TOOLS=(
      && install -m 0755 "$(find "$TMP" -type f -name duckdb | head -n1)" /usr/local/bin/duckdb
      && rm -rf "$TMP"
      && duckdb --version'
-
-    # Bun — fast JS/TS runtime
-    '# Bun
-     curl -fsSL https://bun.sh/install | bash
-     && mv /root/.bun/bin/bun /usr/local/bin/ && rm -rf /root/.bun'
 )
 
 
@@ -695,7 +690,7 @@ RUN echo "▶ Creating dev user ..." && \\
     useradd -u \${HOST_UID} -g \${HOST_GID} -m -s /bin/bash dev 2>/dev/null || true
 
 RUN echo "▶ Installing system packages (this may take a few minutes) ..." && \\
-    dnf install -y \\
+    dnf install -y --setopt=max_parallel_downloads=10 \\
         ${packages_joined} \\
     && dnf clean all && \\
     echo "✓ System packages installed"
@@ -742,15 +737,21 @@ generate_profile_dockerfile() {
     phome=$(profile_home "$profile")
 
     # The profile's own files: a fresh copy for every build
-    local ctx_copy="" ctx_src
+    # (a part "setup/" goes in before TOOLS, the rest last: changing it repeats nothing)
+    local ctx_first="" ctx_last="" ctx_src
     ctx_src=$(get_profile_var "$profile" CTX)
     if [[ -n "$ctx_src" ]]; then
         [[ -d "$ctx_src" ]] || { err "PROFILE_${profile}_CTX is not a directory: ${ctx_src}"; exit 1; }
-        rm -rf "${phome}/ctx"
+        rm -rf "${phome}/ctx" "${phome}/ctx-setup"
         cp -a "$ctx_src" "${phome}/ctx"
+        chmod -R u+rwX,a+rX "${phome}/ctx"
     fi
-    if [[ -d "${phome}/ctx" ]]; then
-        ctx_copy="COPY ctx /opt/ctx"
+    if [[ -n "$ctx_src" && -d "${phome}/ctx/setup" ]]; then
+        mv "${phome}/ctx/setup" "${phome}/ctx-setup"
+        ctx_first="COPY ctx-setup /opt/ctx/setup"
+        ctx_last="COPY ctx /opt/ctx"
+    elif [[ -d "${phome}/ctx" ]]; then
+        ctx_first="COPY ctx /opt/ctx"
     fi
 
     local extra_dnf=()
@@ -759,7 +760,7 @@ generate_profile_dockerfile() {
     if [[ ${#extra_dnf[@]} -gt 0 ]] && [[ -n "${extra_dnf[0]:-}" ]]; then
         local pkgs
         pkgs=$(printf '%s ' "${extra_dnf[@]}")
-        dnf_line="RUN echo \"▶ Installing profile packages ...\" && dnf install -y ${pkgs} && dnf clean all && echo \"✓ Profile packages installed\""
+        dnf_line="RUN echo \"▶ Installing profile packages ...\" && dnf install -y --setopt=max_parallel_downloads=10 ${pkgs} && dnf clean all && echo \"✓ Profile packages installed\""
     fi
 
     local extra_tools=()
@@ -775,14 +776,16 @@ generate_profile_dockerfile() {
     cat > "${phome}/Dockerfile" << DEOF
 FROM ${BASE_IMAGE_NAME}:latest
 
-${ctx_copy}
-
 ${dnf_line}
+
+${ctx_first}
 
 ${tools_runs}
 USER dev
 ${agent_runs}
 USER root
+
+${ctx_last}
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
