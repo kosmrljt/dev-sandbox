@@ -311,7 +311,8 @@ passed on: in `dev-sandbox -- npx eslint --config ./x.js` it belongs to eslint.
     intercepts `git` to block `push`, `tag`, branch creation, `reset --hard` and
     `clean -f`.
   - *host-side* via [run hooks](#run-hooks-prepost-run) — e.g. `configs/run_ssh_proxy.sh`
-    (SSH SOCKS5 tunnel), `configs/bg_color.sh` (terminal background tint).
+    (SSH SOCKS5 tunnel), `configs/bg_color.sh` (terminal background tint),
+    `configs/no_logs.sh` (agents do not send usage logs: opt-out variables + blocked hosts).
 
 Combine freely — `dev-sandbox --config devhw.sh --config _git-guard.sh` — and because
 add-ons register by unique name, several coexist. `dev-sandbox -p <p> info` shows the

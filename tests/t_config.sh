@@ -38,5 +38,15 @@ not_contains "exec cmd --config= is not run on the host"   "$out" "MARK:"
 out=$(ds --ram 2048 --allow-dns 1.1.1.1 --allow a.b:1 --config=tools -- true)
 contains     "--config after other options loads"          "$out" "MARK: trusted config"
 
+# configs/no_logs.sh: every profile, own ENV of a profile is kept
+cp "$REPO_DIR/configs/no_logs.sh" "$T/home/.dev-sandbox/"
+for p in claude agy vncgui; do
+    out=$(ds --config no_logs -p "$p" --no-krun -- true)
+    args=$(podman_run_args)
+    contains "no_logs, $p: host blocked"  "$args" "--add-host play.googleapis.com:255.255.255.255"
+    contains "no_logs, $p: opt-out set"   "$args" "-e DISABLE_TELEMETRY=1"
+done
+contains     "no_logs keeps the profile's ENV"             "$args" "-e DISPLAY=:1"
+
 teardown
 summary
