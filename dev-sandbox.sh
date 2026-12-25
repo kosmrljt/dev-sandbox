@@ -145,7 +145,8 @@ BASE_DNF_PACKAGES=(
 # ── Base image external tools (binary, not from DNF) ──
 BASE_EXTERNAL_TOOLS=(
     # DuckDB — SQL analytics on local files (pinned; v2 ships .tar.gz)
-    'DUCK_VER=v2.0.1
+    '# DuckDB
+     DUCK_VER=v2.0.1
      && DUCK_ARCH=$(uname -m | sed "s/x86_64/amd64/;s/aarch64/arm64/")
      && TMP=$(mktemp -d)
      && curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCK_VER}/duckdb-cli-linux-${DUCK_ARCH}.tar.gz" -o "$TMP/duckdb.tar.gz"
@@ -155,7 +156,8 @@ BASE_EXTERNAL_TOOLS=(
      && duckdb --version'
 
     # Bun — fast JS/TS runtime
-    'curl -fsSL https://bun.sh/install | bash
+    '# Bun
+     curl -fsSL https://bun.sh/install | bash
      && mv /root/.bun/bin/bun /usr/local/bin/ && rm -rf /root/.bun'
 )
 
@@ -652,6 +654,21 @@ check_krun_runtime() {   # NET_MODE USES_PASST(true|false)
 #  Creates Dockerfile and entrypoint.sh in ~/.dev-sandbox/<profile>/
 # ═══════════════════════════════════════════════════════════════════════
 
+# Install command without comments, on one line
+one_line() { sed -E 's/(^|[[:space:]])#.*$//' <<< "$1" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//'; }
+
+# Dockerfile RUN lines for install commands; a first line "# Name" is shown in the build
+run_lines() {   # KIND COMMANDS...
+    local kind="$1" item cmd name
+    for item in "${@:2}"; do
+        cmd=$(one_line "$item")
+        [[ -n "$cmd" ]] || continue
+        name="..."
+        [[ "$item" =~ ^[[:space:]]*#\ *([A-Za-z0-9\ ._+-]+) ]] && name="${BASH_REMATCH[1]} ..."
+        echo "RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing ${kind} ${name}\" && ${cmd}"
+    done
+}
+
 scaffold_base() {
     local base_home="${SANDBOX_BASE}/base"
     mkdir -p "$base_home"
@@ -661,15 +678,8 @@ scaffold_base() {
     local packages_joined
     packages_joined=$(printf '%s ' "${BASE_DNF_PACKAGES[@]}")
 
-    local external_runs=""
-    for tool in "${BASE_EXTERNAL_TOOLS[@]}"; do
-        local clean
-        clean=$(echo "$tool" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-        if [ -n "$clean" ]; then
-            external_runs="${external_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing external tool ...\" && ${clean}
-"
-        fi
-    done
+    local external_runs
+    external_runs=$(run_lines "external tool" "${BASE_EXTERNAL_TOOLS[@]}")
 
     cat > "${base_home}/Dockerfile" << DEOF
 FROM ${BASE_OS}
@@ -744,27 +754,13 @@ generate_profile_dockerfile() {
 
     local extra_tools=()
     get_profile_array_ref "$profile" TOOLS extra_tools
-    local tools_runs=""
-    for tool in "${extra_tools[@]}"; do
-        local clean
-        clean=$(echo "$tool" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-        if [ -n "$clean" ]; then
-            tools_runs="${tools_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing tool ...\" && ${clean}
-"
-        fi
-    done
+    local tools_runs
+    tools_runs=$(run_lines "tool" "${extra_tools[@]}")
 
     local agents=()
     get_profile_array_ref "$profile" AGENTS agents
-    local agent_runs=""
-    for agent in "${agents[@]}"; do
-        local clean
-        clean=$(echo "$agent" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-        if [ -n "$clean" ]; then
-            agent_runs="${agent_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing agent ...\" && ${clean}
-"
-        fi
-    done
+    local agent_runs
+    agent_runs=$(run_lines "agent" "${agents[@]}")
 
     cat > "${phome}/Dockerfile" << DEOF
 FROM ${BASE_IMAGE_NAME}:latest
@@ -817,7 +813,7 @@ WRAPEOF"
     local agent_cmds=""
     for a in "${agents[@]}"; do
         local clean
-        clean=$(echo "$a" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        clean=$(one_line "$a")
         [[ -n "$clean" ]] && agent_cmds="${agent_cmds}${clean}
 "
     done
@@ -1236,80 +1232,38 @@ EEOF
 #  podman build: base image (shared) → profile image (agent-specific)
 # ═══════════════════════════════════════════════════════════════════════
 
-build_base() {
-    local force="${1:-}"
-
-    if [[ "$force" != "-f" ]] && pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null; then
-        ok "Base image exists (use build -f to rebuild)"
-        return 0
+build_image() {   # STEP IMAGE DIR FORCE [podman args...]
+    local label="[$1/2] $2" dir="$3" start=$SECONDS args=("${@:5}")
+    [[ "$4" != "-f" ]] || args+=(--no-cache)
+    echo ""
+    info "${label} — building from ${dir}/Dockerfile"
+    if ! pcmd build "${args[@]}" -t "$2" "$dir"; then
+        err "${label} failed, see the error above"
+        exit 1
     fi
-
-    scaffold_base
-
-    echo ""
-    info "Building base image ${BASE_IMAGE_NAME} ..."
-    info "  This includes: system packages, external tools, SSH, sudo"
-    info "  First build takes several minutes (~1.4 GB download)"
-    echo ""
-
-    local extra_args=()
-    if [[ "$force" == "-f" ]]; then
-        extra_args+=(--no-cache)
-    fi
-
-    pcmd build \
-        "${extra_args[@]}" \
-        --build-arg "HOST_UID=$(id -u)" \
-        --build-arg "HOST_GID=$(id -g)" \
-        -t "${BASE_IMAGE_NAME}" \
-        "${SANDBOX_BASE}/base"
-
-    echo ""
-    ok "Base image ${BASE_IMAGE_NAME} built successfully."
-}
-
-build_profile() {
-    local profile="$1"
-    shift
-    local image_name
-    image_name=$(profile_image "$profile")
-    local phome
-    phome=$(profile_home "$profile")
-
-    if ! pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null; then
-        warn "Base image missing. Building ..."
-        build_base "${1:-}"
-    fi
-
-    scaffold_profile "$profile"
-
-    echo ""
-    info "Building profile '${profile}' → ${image_name} ..."
-    echo ""
-
-    local extra_args=()
-    if [[ "${1:-}" == "-f" ]]; then
-        extra_args+=(--no-cache)
-    fi
-
-    pcmd build \
-        "${extra_args[@]}" \
-        -t "${image_name}" \
-        "${phome}"
-
-    echo ""
-    ok "Profile '${profile}' built successfully."
-    ok "Run with: dev-sandbox -p ${profile}"
+    local t=$((SECONDS - start))
+    ok "${label} built: $(pcmd images --format '{{.Size}}' "$2" | head -n 1), $((t / 60)) min $((t % 60)) s"
 }
 
 do_build() {
-    local profile="$1"
-    shift
-    local force="${1:-}"
+    local profile="$1" force="${2:-}"
 
-    build_base "$force"
-    build_profile "$profile" "$force"
-    info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
+    if [[ "$force" != "-f" ]] && pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null; then
+        ok "[1/2] ${BASE_IMAGE_NAME} exists (use build -f to rebuild)"
+    else
+        scaffold_base
+        info "First build takes several minutes (~1.4 GB download)"
+        build_image 1 "$BASE_IMAGE_NAME" "${SANDBOX_BASE}/base" "$force" \
+            --build-arg "HOST_UID=$(id -u)" --build-arg "HOST_GID=$(id -g)"
+    fi
+
+    scaffold_profile "$profile"
+    build_image 2 "$(profile_image "$profile")" "$(profile_home "$profile")" "$force"
+
+    ok "Run with: dev-sandbox -p ${profile}"
+    if pcmd volume exists "$(profile_vol_pip "$profile")" 2>/dev/null; then
+        info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
+    fi
 }
 
 # ═══════════════════════════════════════════════════════════════════════
