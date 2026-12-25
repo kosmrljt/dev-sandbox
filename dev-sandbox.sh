@@ -88,7 +88,7 @@ fi
 SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
-VERSION="1.1.4"                         # dev-sandbox version
+VERSION="1.1.5"                         # dev-sandbox version
 
 # Base OS
 BASE_OS="fedora:44"
@@ -330,6 +330,7 @@ PROFILE_research_COLOR="31"             # Red prompt — untrusted
 PROFILE_research_USE_KRUN=true          # VM isolation (SSH off → passt → firewall works)
 PROFILE_research_SSH_PORT=0             # No SSH (enables passt for firewall)
 PROFILE_research_RUN_PRIVOXY=true
+PROFILE_research_NET_MODE="filtered"   # Only the SOCKS proxy is reachable (add more with --allow)
 PROFILE_research_AGENTS=(
     # Uncomment or add as needed
     # 'pip install --user aider-chat'
@@ -613,6 +614,37 @@ check_prereqs() {
         err "Missing prerequisites."
         exit 1
     fi
+}
+
+# A typo in a profile must not silently weaken the sandbox
+check_profile_settings() {
+    local var val
+    for var in NET_MODE USE_KRUN RUN_PRIVOXY; do
+        val=$(get_profile_var "$1" "$var")
+        [[ "${var}=${val}" =~ ^(NET_MODE=(open|filtered|locked)?|(USE_KRUN|RUN_PRIVOXY)=(true|false)?)$ ]] && continue
+        err "Invalid ${var} '${val}' in profile '$1' (NET_MODE: open, filtered, locked; others: true, false)"
+        exit 1
+    done
+}
+
+# crun before 1.27.1 ignores krun.use_passt → TSI, firewall has no effect
+check_krun_runtime() {   # NET_MODE USES_PASST(true|false)
+    local runtime out
+    runtime=$(pcmd info --format '{{.Host.OCIRuntime.Path}}' 2>/dev/null) || true
+    out=$("${runtime:=crun}" --version 2>/dev/null) || true
+    if ! [[ "$out" =~ ^crun\ version\ ([0-9.]*).*\+LIBKRUN ]]; then
+        err "Podman runtime '${runtime}' is not crun with libkrun — install crun-krun or use --no-krun (weaker isolation)"
+        exit 1
+    fi
+    local ver="${BASH_REMATCH[1]}"
+    if [[ "$2" != true ]] || printf '%s\n' 1.27.1 "$ver" | sort -VC; then
+        return 0
+    fi
+    if [[ "$1" != open ]]; then
+        err "Network '$1' cannot be enforced: crun ${ver} has no passt support for krun — update to 1.27.1+ or use --no-krun"
+        exit 1
+    fi
+    warn "crun ${ver} has no passt support for krun (needs 1.27.1+) — --allow and --net locked will not work"
 }
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1314,6 +1346,8 @@ do_run() {
     shift
     local -a HOOK_PODMAN_ARGS=()      # pre-run hooks append dynamic podman flags here
 
+    check_profile_settings "$profile"
+
     local image_name
     image_name=$(profile_image "$profile")
     local vol_pip
@@ -1337,6 +1371,27 @@ do_run() {
 
     local project_dir
     project_dir="$(pwd)"
+
+    # The project directory is mounted read-write: refuse places that would
+    # expose the whole home directory, credentials or dev-sandbox's own configs
+    local real_dir real_home
+    real_dir="$(pwd -P)"
+    real_home="$(realpath "$HOME")"
+    if [[ "${real_home}/" == "${real_dir%/}/"* ]]; then
+        err "Refusing to run in ${real_dir}: it is (or contains) your home directory"
+        err "Change to a project directory first"
+        exit 1
+    fi
+    if [[ "${real_dir}/" == "${real_home}/."* ]]; then
+        err "Refusing to run in ${real_dir}: hidden directory in your home (credentials, configs)"
+        exit 1
+    fi
+    # The sandbox can write here; a symlink would make the host read any file
+    # and expose its content as the sandbox name
+    if [[ -L "${project_dir}/.dev-sandbox" || -L "${project_dir}/${SANDBOX_NAME_FILE}" ]]; then
+        err ".dev-sandbox and ${SANDBOX_NAME_FILE} must not be symbolic links"
+        exit 1
+    fi
 
     local mount_name
     if [[ -f "${project_dir}/${SANDBOX_NAME_FILE}" ]]; then
@@ -1428,6 +1483,11 @@ do_run() {
         fi
     elif [[ "$use_krun" == "true" ]] && [[ "$TSI_OVERRIDE" == "true" ]]; then
         runtime_label="krun microVM (TSI, forced)"
+    fi
+    if [[ "$use_krun" == "true" ]]; then
+        local uses_passt=false
+        [[ "${krun_flags[*]}" == *krun.use_passt=1* ]] && uses_passt=true
+        check_krun_runtime "$effective_net" "$uses_passt"
     fi
 
     # Network and environment flags
@@ -1605,6 +1665,8 @@ do_run() {
         env_flags+=(-e "SANDBOX_FIREWALL=locked")
         cap_flags+=(--cap-add NET_ADMIN)
         net_label="locked"
+    elif [[ -n "$DNS_OVERRIDE" ]]; then
+        warn "--allow-dns has no effect: network is open (restrict it with --allow or NET_MODE=filtered)"
     fi
 
     info "Starting ${runtime_label} ..."
@@ -1813,6 +1875,9 @@ do_exec() {
                 session="$2"; shift 2 ;;
             --session=*) session="${1#*=}"; shift ;;
             --) shift; break ;;
+            -*) err "Unknown option for exec: $1"
+                err "Options go before the command: dev-sandbox -p <profile> exec [-s NAME] [cmd ...]"
+                exit 1 ;;
             *)  break ;;
         esac
     done
@@ -1877,62 +1942,56 @@ do_exec() {
 #  INTERNAL — Clean
 # ═══════════════════════════════════════════════════════════════════════
 
-do_clean() {
-    local profile="$1"
-    local purge="${2:-}"
+remove_podman_object() {   # image|volume NAME (a missing one is fine)
+    local rc=0
+    pcmd "$1" exists "$2" || rc=$?
+    [[ $rc -ne 1 ]] || return 0
+    if [[ $rc -eq 0 ]] && pcmd "$1" rm "$2" >/dev/null; then
+        ok "Removed $1: $2"
+    else
+        err "NOT removed: $1 $2"
+        return 1
+    fi
+}
 
-    # Validate argument
-    if [[ -n "$purge" ]] && [[ "$purge" != "--purge" ]]; then
-        err "Unknown option for clean: $purge"
-        err "Usage: dev-sandbox clean [--purge]"
+do_clean() {   # PROFILE [--purge]
+    local profile="$1" purge="${2:-}" failed=false
+    local phome vols extra_vols=() v running
+    phome=$(profile_home "$profile")
+    vols=("$(profile_vol_pip "$profile")" "$(profile_vol_root "$profile")")
+    get_profile_array_ref "$profile" VOLUMES extra_vols
+    for v in "${extra_vols[@]}"; do
+        [[ -z "$v" ]] || vols+=("${profile}-sandbox-${v#.}")
+    done
+
+    running=$(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}') \
+        || { err "Cannot list running sandboxes — nothing was removed"; exit 1; }
+    if [[ -n "$running" ]]; then
+        err "Profile '${profile}' is in use, close first: ${running//$'\n'/, }"
         exit 1
     fi
-    local image_name
-    image_name=$(profile_image "$profile")
-    local phome
-    phome=$(profile_home "$profile")
-    local vol_pip
-    vol_pip=$(profile_vol_pip "$profile")
-    local vol_root
-    vol_root=$(profile_vol_root "$profile")
 
     info "Cleaning profile '${profile}' ..."
-    pcmd rmi "${image_name}" 2>/dev/null && ok "Image ${image_name} removed" || true
-
-    if [[ -d "${phome}" ]]; then
-        rm -rf "${phome}"
-        ok "Removed: ${phome}/"
+    remove_podman_object image "$(profile_image "$profile")" || failed=true
+    # ctx/ too: configs re-create it only when it is missing
+    if [[ -d "$phome" ]]; then
+        rm -rf "$phome" && ok "Removed: ${phome}/" || failed=true
     fi
 
     if [[ "$purge" == "--purge" ]]; then
-        info "Purging volumes ..."
-        # Core volumes
-        for v in "${vol_pip}" "${vol_root}"; do
-            pcmd volume rm "$v" 2>/dev/null && ok "Volume $v removed" || true
+        for v in "${vols[@]}"; do
+            remove_podman_object volume "$v" || failed=true
         done
-        # Extra profile volumes (with default fallback)
-        local extra_vols=()
-        get_profile_array_ref "$profile" VOLUMES extra_vols
-        for vdir in "${extra_vols[@]}"; do
-            if [[ -n "$vdir" ]]; then
-                local vname="${profile}-sandbox-${vdir#.}"
-                pcmd volume rm "$vname" 2>/dev/null && ok "Volume $vname removed" || true
-            fi
-        done
-        ok "Profile '${profile}' fully purged."
     else
-        echo ""
-        warn "Volumes not removed (contain data):"
-        warn "  podman volume rm ${vol_pip} ${vol_root}"
-        local extra_vols=()
-        get_profile_array_ref "$profile" VOLUMES extra_vols
-        for vdir in "${extra_vols[@]}"; do
-            if [[ -n "$vdir" ]]; then
-                warn "  podman volume rm ${profile}-sandbox-${vdir#.}"
-            fi
-        done
+        warn "Volumes not removed (contain data): ${vols[*]}"
         warn "Use: dev-sandbox -p ${profile} clean --purge"
     fi
+
+    if [[ "$failed" == true ]]; then
+        err "Profile '${profile}' was NOT fully cleaned (see the errors above)"
+        exit 1
+    fi
+    ok "Profile '${profile}' cleaned."
 }
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2144,6 +2203,7 @@ ${CYAN}dev-sandbox${NC} — Sandboxed AI Coding Agents with Podman & krun microV
 ${GREEN}Syntax:${NC}
   dev-sandbox [OPTIONS]
   dev-sandbox [OPTIONS] <command>
+  Options go before the command: dev-sandbox -p research build
 
 ${GREEN}Commands:${NC}
   (none)                  Start sandbox container/microVM (default)
@@ -2155,13 +2215,14 @@ ${GREEN}Commands:${NC}
                           -s/--session NAME from "ls", default: this directory's
   -- cmd ...              Start a new sandbox and run cmd instead of a shell
   status                  Show system status and image/volume health
-  clean [--purge]         Remove image (--purge: also delete all volumes)
+  clean [--purge]         Remove image and build files (--purge: also delete all volumes)
   help                    Show this help message
   version                 Show version
 
 ${GREEN}Profile & Config:${NC}
   -p <profile>            Select profile (default: ${DEFAULT_PROFILE})
   --config PATH[,PATH...] Source config/profile scripts (repeatable; comma-separated list)
+                          Runs on the host: files inside the current project are refused
 
 ${GREEN}Runtime & Isolation:${NC}
   --krun                  Force krun microVM isolation (default)
@@ -2215,13 +2276,13 @@ EOF
 # Pre-scan for --config (must load before profile validation)
 # Config file lookup: the name as given, then with .sh / .conf appended.
 # A bare name is searched in ~/.dev-sandbox/ (SANDBOX_BASE) only; a path
-# (./x, ../x, /abs/x) is used as given. So `--config run_ssh_proxy` finds
-# ~/.dev-sandbox/run_ssh_proxy.conf, and `--config ./local` finds ./local.sh.
+# (../x, /abs/x) is used as given. So `--config run_ssh_proxy` finds
+# ~/.dev-sandbox/run_ssh_proxy.conf, and `--config ../local` finds ../local.sh.
 _resolve_config() {
     local cfg="$1" base c bases=("${SANDBOX_BASE}/")
     # A bare name is looked up in ~/.dev-sandbox only — never in the current
     # directory, where a cloned (untrusted) repo could shadow it with code that
-    # runs on the host. Files elsewhere need an explicit path: ./x.sh or /path/x.sh
+    # runs on the host. Files elsewhere need an explicit path: ../x.sh or /path/x.sh
     [[ "$cfg" == */* ]] && bases=("")
     for base in "${bases[@]}"; do
         for c in "$cfg" "$cfg.sh" "$cfg.conf"; do
@@ -2234,6 +2295,17 @@ _resolve_config() {
     echo ""
 }
 
+# Config (or a link to it) in the current project: the sandbox could change it
+_config_in_project() {
+    local project base p
+    project="$(pwd -P)"
+    base="$(realpath -m "$SANDBOX_BASE")"
+    for p in "$(realpath "$1")" "$(realpath "$(dirname "$1")")/"; do
+        [[ "$p" != "${base}/"* && "$p" == "${project%/}/"* ]] && return 0
+    done
+    return 1
+}
+
 # Load one or more configs given as a comma-separated list (e.g.
 # "--config run_ssh_proxy,bg_color"). Each entry is resolved and sourced in order.
 _load_configs() {
@@ -2243,11 +2315,16 @@ _load_configs() {
         [[ -n "$cfg" ]] || continue
         resolved=$(_resolve_config "$cfg")
         if [[ -n "$resolved" ]]; then
+            if _config_in_project "$resolved"; then
+                err "Refusing config inside the current project: ${resolved}"
+                err "The sandbox can change it, but it runs on the host — move it to ${SANDBOX_BASE}/"
+                exit 1
+            fi
             echo "Load $(realpath "$resolved")"
             source "$resolved"
         else
             echo "✗ Config file not found: $cfg" >&2
-            echo "  Searched $cfg (and .sh/.conf) in ${SANDBOX_BASE} — for another place give a path (./$cfg)" >&2
+            echo "  Searched $cfg (and .sh/.conf) in ${SANDBOX_BASE} — for another place give a path (/path/$cfg)" >&2
             exit 1
         fi
     done
@@ -2305,6 +2382,17 @@ for (( _i=0; _i<${#_args[@]}; _i++ )); do
             _load_configs "$_cfg"
             ((_i++)) || true
             ;;
+        # After "--" or a command, --config belongs to that command: never source it
+        --) break ;;
+        # Skip option values (add new options with a value here too)
+        --net|--allow|--privoxy-socks|--ssh-port|--ssh-key|--ram|--cpus|--proxy|--env|-e|-p)
+            ((_i++)) || true
+            ;;
+        --allow-dns)
+            if [[ "${_args[$((_i+1))]:-}" =~ ^(auto|[0-9.]+)(:[0-9]+)?$ ]]; then ((_i++)) || true; fi
+            ;;
+        -*) ;;
+        *) break ;;
     esac
 done
 
@@ -2495,6 +2583,22 @@ while [[ "${1:-}" == -* ]]; do
     esac
 done
 
+# --allow: host:port, :port or port (also a range or comma-separated list)
+IFS=',' read -ra _items <<< "$(IFS=','; echo "${ALLOW_DESTINATIONS[*]}")"
+for _d in "${_items[@]}"; do
+    if [[ "$_d" =~ ^([A-Za-z0-9_][A-Za-z0-9._-]*:|:)?([0-9]{1,5})(-([0-9]{1,5}))?$ ]]; then
+        _lo=$((10#${BASH_REMATCH[2]})); _hi=$((10#${BASH_REMATCH[4]:-$_lo}))
+        (( 1 <= _lo && _lo <= _hi && _hi <= 65535 )) && continue
+    fi
+    err "Invalid --allow '${_d}': use host:port, for example github.com:443 (no https://, no path, no *)"
+    exit 1
+done
+if [[ "$NET_MODE" == "open" ]] && [[ ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
+    err "--net open and --allow are mutually exclusive"
+    err "Use --allow alone: it blocks everything else"
+    exit 1
+fi
+
 # Expand --proxy shortcut (before auto-filter)
 if [[ -n "$PROXY_SHORTCUT" ]]; then
     ALLOW_DESTINATIONS+=("host.containers.internal:${PROXY_SHORTCUT}")
@@ -2561,13 +2665,30 @@ if [[ "${RUN_CMD:-false}" == true ]]; then
     exit $?
 fi
 
+# "clean --purge -p agy" must not purge the default profile
+check_command_args() {   # COMMAND "ALLOWED ARGS" ARGS...
+    local cmd="$1" allowed=" $2 " arg
+    for arg in "${@:3}"; do
+        [[ "$allowed" == *" ${arg} "* ]] && continue
+        err "Unexpected argument for '${cmd}': '${arg}'"
+        err "Options go before the command: dev-sandbox -p <profile> ${cmd}"
+        exit 1
+    done
+}
+case "${1:-}" in
+    build)               check_command_args "$1" "-f" "${@:2}" ;;
+    clean)               check_command_args "$1" "--purge" "${@:2}" ;;
+    status|info|ls|list|profiles|help|version)
+                         check_command_args "$1" "" "${@:2}" ;;
+esac
+
 case "${1:-}" in
     build)
         shift
         check_prereqs
         do_build "$PROFILE" "${1:-}"
         ;;
-    clean)      shift; do_clean "$PROFILE" "${1:-}" ;;
+    clean)      shift; do_clean "$PROFILE" "$@" ;;
     status)     do_status "$PROFILE" ;;
     info)       check_prereqs; do_info "$PROFILE" ;;
     ls|list)    do_list ;;
