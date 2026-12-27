@@ -21,7 +21,7 @@ else
     return 1 2>/dev/null || exit 1
 fi
 
-# Apply Git restrictions to every profile defined so far
-for profile_name in "${ALL_PROFILES[@]}"; do
+# Apply Git restrictions to the image of every profile defined so far
+for profile_name in $(for p in "${ALL_PROFILES[@]}"; do profile_image_owner "$p"; done | sort -u); do
     apply_git_guard_to_profile "$profile_name"
 done

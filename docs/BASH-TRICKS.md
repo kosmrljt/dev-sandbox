@@ -1023,8 +1023,8 @@ do_run() {
         --security-opt label=disable \
         --userns keep-id \
         -v "${project}:${mount}" \
-        -v "${vol_pip}:/home/dev/.local" \
-        -v "${vol_root}:/etc/sandbox" \
+        -v "${vol_local}:/home/dev/.local" \
+        -v "${vol_rootconf}:/etc/sandbox" \
         "${vol_flags[@]}" \
         -w "${mount}" \
         "${env_flags[@]}" \

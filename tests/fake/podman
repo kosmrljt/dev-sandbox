@@ -5,6 +5,7 @@
 # Behaviour switches (environment):
 #   FAKE_IMAGE_MISSING=1   "podman image exists" fails → dev-sandbox builds
 #   FAKE_IMAGE_VERSION=V   version label of the image, FAKE_BUILT_BY=V: dev-sandbox version
+#   FAKE_BASE_VERSION=V    base version label of the images
 #   FAKE_BUILD_RC=N        exit status of "podman build" (default 0)
 #   FAKE_RUN_RC=N          exit status of "podman run" (default 0)
 #   FAKE_RUNTIME=PATH      runtime reported by "podman info" (default crun)
@@ -26,6 +27,7 @@ echo "$*" >> "${FAKE_LOG:-/dev/null}"
 case "${1:-}" in
     image)
         [[ "${2:-}" == exists ]] && exit "${FAKE_IMAGE_MISSING:-0}"
+        [[ "$*" == *base-version* ]] && echo "${FAKE_BASE_VERSION:-}"
         [[ "$*" == *image-version* ]] && echo "${FAKE_IMAGE_VERSION:-}"
         [[ "$*" == *sandbox.version* ]] && echo "${FAKE_BUILT_BY:-}"
         exit 0 ;;
@@ -43,6 +45,7 @@ case "${1:-}" in
     info)      echo "${FAKE_RUNTIME:-crun}" ;;
     ps)        [[ -n "${FAKE_LIVE:-}" ]] && echo "$FAKE_LIVE"
                exit "${FAKE_PS_RC:-0}" ;;
+    create)    echo fakeid ;;
     build)     exit "${FAKE_BUILD_RC:-0}" ;;
     images)    echo "1.6 GB" ;;
     run)       exit "${FAKE_RUN_RC:-0}" ;;

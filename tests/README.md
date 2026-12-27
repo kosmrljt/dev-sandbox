@@ -17,6 +17,7 @@ check what would have been passed to `podman run`. Run them as a normal user.
 | `t_config.sh` | `--config`: a bare name only from `~/.dev-sandbox`, never from the project; not taken from the arguments of a command |
 | `t_args.sh` | unknown arguments, invalid profile values and bad `--allow` are refused |
 | `t_build.sh` | `build`: both steps shown, names of the tools, failure stops the build, `CTX`, image version |
+| `t_from.sh` | `FROM` (image of another profile) and `.dir@name` (shared volumes): run, build, purge, mistakes refused |
 | `t_clean.sh` | `clean` / `--purge`: the right profile, staged `ctx/`, failures reported |
 | `t_session.sh` | active session and `--force`, `exec` with krun, failed start, options without effect |
 | `t_start.sh` | refused start directories, symlinked name, crun version check, `research` network |

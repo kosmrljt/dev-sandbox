@@ -5,7 +5,7 @@ dev-sandbox provides host isolation through Podman containers (optionally with k
 ## What is isolated
 
 - **Filesystem**: Only the project directory is mounted. Agent cannot see `~/.ssh/`, `~/.aws/`, `~/Documents/`, or any other host directory.
-- **Credentials**: Each profile has separate volumes. A compromised package in one profile cannot read credentials from another.
+- **Credentials**: Each profile has separate volumes. A compromised package in one profile cannot read credentials from another, unless you share a volume (`.dir@name`).
 - **Kernel** (krun): The VM runs its own Linux kernel. Container escape requires a VM escape, not just a namespace escape.
 - **Network** (when configured): nftables blocks outbound traffic except allowed destinations.
 
@@ -63,7 +63,7 @@ Files in `/etc/sandbox` are root-owned: changing them needs the sudo password, w
 
 A compromised session can plant persistent code.
 
-**Mitigation**: For a clean start: `dev-sandbox -p <profile> clean --purge`, then run again. This removes the image and **all** volumes of the profile — including `~/.claude` (agent login and settings), because hooks there run code too.
+**Mitigation**: For a clean start: `dev-sandbox -p <profile> clean --purge`, then run again. This removes the image and **all** volumes of the profile — including `~/.claude` (agent login and settings), because hooks there run code too. Shared volumes (`.dir@name`) are kept: remove them with `podman volume rm`. If the profile uses `FROM`, clean the profile that has the image too.
 
 ### sudo password
 

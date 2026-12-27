@@ -89,7 +89,8 @@ SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
 VERSION="1.2.0"                         # dev-sandbox version
-IMAGE_VERSION=1                         # increase when a change needs new images (entrypoint, Dockerfile)
+IMAGE_VERSION=2                         # increase when a change needs new images (entrypoint, Dockerfile)
+BASE_IMAGE_VERSION=1                    # increase after changing BASE_OS, BASE_DNF_PACKAGES, BASE_EXTERNAL_TOOLS
 
 # Base OS
 BASE_OS="fedora:44"
@@ -178,7 +179,7 @@ DEFAULT_IMAGE_VERSION=""                # Profile's own image version, increase 
 DEFAULT_COLOR="0"                       # Prompt color (0=default, 32=green, 31=red, 33=yellow, 34=blue)
 DEFAULT_ENV=()                          # Extra env vars set in container (KEY=VALUE)
 DEFAULT_ENV_PASS=()                     # Env vars passed through from host (KEY only, no values in script)
-DEFAULT_VOLUMES=(.cache)
+DEFAULT_VOLUMES=(.cache)                # ~/.dir as volumes; .dir@name = shared volume name-sandbox-dir
 DEFAULT_PODMAN_ARGS=(
     --tmpfs /var/log:rw,size=50m,mode=1777
     --tmpfs /tmp:rw,size=400m,mode=1777
@@ -239,6 +240,7 @@ bind p display-popup -E -w 80% -h 80%
 #
 #  Each profile only defines what differs from defaults above.
 #  New profile: add overrides and the name to ALL_PROFILES.
+#  PROFILE_<name>_FROM=<other>: image and settings of <other>, own volumes.
 #
 #  All DEFAULT_* variables can be overridden per profile with
 #  PROFILE_<name>_<variable>. CLI flags override both.
@@ -503,7 +505,6 @@ pcmd() {
     podman "${PODMAN_GLOBAL_FLAGS[@]}" "$@"
 }
 
-# Read profile variable: check PROFILE_<name>_<var> first, then DEFAULT_<var>
 # krun on/off for a profile: --krun/--no-krun > PROFILE_<p>_USE_KRUN > DEFAULT_USE_KRUN
 effective_krun() {
     local v
@@ -515,38 +516,49 @@ effective_krun() {
     echo "${v:-$USE_KRUN}"
 }
 
-get_profile_var() {
-    local profile="$1" var="$2"
-    local ref="PROFILE_${profile}_${var}"
-    if [[ -n "${!ref+x}" ]]; then
-        echo "${!ref}"
-    else
-        local def="DEFAULT_${var}"
-        echo "${!def:-}"
+# Name of the variable that holds a setting: the profile's own, that of its FROM, the default
+setting_name() {   # PROFILE VAR
+    local from; from=$(profile_image_owner "$1")
+    if   declare -p "PROFILE_$1_$2"      &>/dev/null; then echo "PROFILE_$1_$2"
+    elif declare -p "PROFILE_${from}_$2" &>/dev/null; then echo "PROFILE_${from}_$2"
+    else echo "DEFAULT_$2"
     fi
 }
 
-# Read profile array: check PROFILE_<name>_<var>[@] first, then DEFAULT_<var>[@]
-# Usage: local arr=($(get_profile_array profile VAR))
-# NOTE: for arrays with spaces in elements, use get_profile_array_ref instead
-get_profile_array_ref() {
-    local profile="$1" var="$2" target="$3"
-    local ref="PROFILE_${profile}_${var}[@]"
-    local def="DEFAULT_${var}[@]"
-    if [[ -n "$(declare -p "PROFILE_${profile}_${var}" 2>/dev/null)" ]]; then
-        eval "${target}=(\"\${${ref}}\")"
-    elif [[ -n "$(declare -p "DEFAULT_${var}" 2>/dev/null)" ]]; then
-        eval "${target}=(\"\${${def}}\")"
+get_profile_var() {   # PROFILE VAR
+    local ref; ref=$(setting_name "$1" "$2")
+    echo "${!ref:-}"
+}
+
+# Read a profile array into TARGET (an array of the caller)
+get_profile_array_ref() {   # PROFILE VAR TARGET
+    local ref; ref=$(setting_name "$1" "$2")
+    if declare -p "$ref" &>/dev/null; then
+        eval "$3=(\"\${${ref}[@]}\")"
     else
-        eval "${target}=()"
+        eval "$3=()"
     fi
 }
 
 # Derive names from profile
-profile_image()      { echo "${1}-sandbox-image"; }
+profile_image_owner()        { local from="PROFILE_${1}_FROM"; echo "${!from:-$1}"; }   # FROM = use that profile's image
+profile_image()      { echo "$(profile_image_owner "$1")-sandbox-image"; }
+from_note()          { [[ "$(profile_image_owner "$1")" == "$1" ]] || echo " (from $(profile_image_owner "$1"))"; }
 profile_home()       { echo "${SANDBOX_BASE}/${1}"; }
-profile_vol_pip()    { echo "${1}-sandbox-local"; }
-profile_vol_root()   { echo "${1}-sandbox-rootconf"; }
+profile_vol_local()    {   # ~/.local: the profile's own, or shared with ".local@owner" in VOLUMES
+    local vols v
+    get_profile_array_ref "$1" VOLUMES vols
+    for v in "${vols[@]}"; do
+        [[ "$v" != .local@* ]] || { profile_vol "$1" "$v"; return; }
+    done
+    echo "${1}-sandbox-local"
+}
+profile_vol_rootconf()   { echo "${1}-sandbox-rootconf"; }
+profile_vol()        {   # PROFILE DIR[@OWNER] (.cache@shared = volume shared-sandbox-cache)
+    local dir="${2%@*}" owner="$1"
+    [[ "$2" != *@* ]] || owner="${2##*@}"
+    echo "${owner}-sandbox-${dir#.}"
+}
 
 # ═══════════════════════════════════════════════════════════════════════
 #  INTERNAL — Prerequisites check
@@ -624,6 +636,39 @@ check_profile_settings() {
         [[ "${var}=${val}" =~ ^(NET_MODE=(open|filtered|locked)?|(USE_KRUN|RUN_PRIVOXY)=(true|false)?)$ ]] && continue
         err "Invalid ${var} '${val}' in profile '$1' (NET_MODE: open, filtered, locked; others: true, false)"
         exit 1
+    done
+}
+
+# FROM and VOLUMES of all profiles: a typo must not give an empty or a shared sandbox
+check_profile_definitions() {
+    local p from var v vols msg re='^\.?[A-Za-z0-9][A-Za-z0-9_.-]*(@[A-Za-z0-9][A-Za-z0-9_.-]*)?$'
+    for p in "${ALL_PROFILES[@]}"; do
+        msg="" from="PROFILE_${p}_FROM"; from="${!from:-}"
+        if [[ -n "$from" ]]; then
+            var="PROFILE_${from}_FROM"
+            if [[ -z "$(compgen -v "PROFILE_${from}_")" ]]; then
+                msg="FROM: no profile '${from}' (a typo, or its --config is not loaded)"
+            elif [[ -n "${!var:-}" ]]; then
+                msg="FROM: '${from}' has no image of its own, use FROM=${!var}"
+            fi
+            for v in DNF TOOLS AGENTS CTX IMAGE_VERSION ROOT_STARTUP ROOT_WRAPPERS DEV_DOTFILES; do
+                [[ -n "$msg" ]] || ! declare -p "PROFILE_${p}_${v}" &>/dev/null \
+                    || msg="${v} has no effect: the image is from '${from}', set it there"
+            done
+        fi
+        if [[ -z "$msg" ]]; then
+            get_profile_array_ref "$p" VOLUMES vols
+            for v in "${vols[@]}"; do      # rootconf is never shared, .local only with the same image
+                if [[ "$v" == .local@* && "$v" =~ $re ]]; then
+                    [[ "$(profile_image_owner "${v#*@}")" == "$(profile_image_owner "$p")" ]] \
+                        || msg="VOLUMES: '${v}' needs a profile with the same image"
+                    continue
+                fi
+                [[ -z "$v" ]] || [[ "$v" =~ $re && ! "$v" =~ ^\.?(local|rootconf)(@|$) ]] \
+                    || msg="VOLUMES: invalid '${v}' (use .dir or .dir@name)"
+            done
+        fi
+        [[ -z "$msg" ]] || { err "Profile '${p}': ${msg}"; exit 1; }
     done
 }
 
@@ -1103,6 +1148,10 @@ ${agent_wrapper_block}
     # ── 6. Dev dotfiles (from .local volume) ──
     runuser -u "\${U}" -- mkdir -p "\${H}/.local/etc" || true
 ${dotfiles_init_block}
+    # Shared .local: history of this profile only (after bashrc.local, which sets HISTFILE)
+    if [ -n "\${SANDBOX_LOCAL_SUFFIX:-}" ]; then
+        echo '[ "\$HISTFILE" != ~/.local/etc/.bash_history ] || HISTFILE="\$HISTFILE\$SANDBOX_LOCAL_SUFFIX"' >> "\${H}/.bashrc"
+    fi
 
     # ── 7. SSH server ──
     if [ "\${SANDBOX_SSHD:-}" = "true" ]; then
@@ -1186,6 +1235,9 @@ PXYEOF
         if [ -n "\${SANDBOX_PROFILE:-}" ]; then
             printf 'export SANDBOX_PROFILE=%q\n' "\${SANDBOX_PROFILE}"
         fi
+        if [ -n "\${SANDBOX_LOCAL_SUFFIX:-}" ]; then
+            printf 'export SANDBOX_LOCAL_SUFFIX=%q\n' "\${SANDBOX_LOCAL_SUFFIX}"
+        fi
         # Proxy vars only when set
         for _pvar in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY; do
             _val="\$(printenv \$_pvar 2>/dev/null)" || true
@@ -1220,7 +1272,7 @@ PXYEOF
 [ -r /run/sandbox-env.sh ] && . /run/sandbox-env.sh
 unset SANDBOX_SUDO_HASH
 # "git config --global" → .local volume (~/.gitconfig would be lost on restart)
-[ -d "\${HOME}/.local/etc" ] && export GIT_CONFIG_GLOBAL="\${HOME}/.local/etc/gitconfig"
+[ -d "\${HOME}/.local/etc" ] && export GIT_CONFIG_GLOBAL="\${HOME}/.local/etc/gitconfig\${SANDBOX_LOCAL_SUFFIX:-}"
 if [ -n "\${BASH_VERSION:-}" ] && [ -n "\${PS1:-}" ] && [ -n "\${SANDBOX_COLOR:-}" ]; then
     if [ "\${EUID:-1}" = 0 ]; then
         # root (sudo -i / sudo -s): bold red "root" and "#"
@@ -1275,25 +1327,42 @@ image_version() {
 image_label() {   # IMAGE LABEL
     pcmd image inspect --format "{{index .Config.Labels \"$2\"}}" "$1" 2>/dev/null || true
 }
+# The base version is a label of the base image, profile images inherit it (none = 1)
+base_is_current() {   # IMAGE
+    local v
+    v=$(image_label "$1" dev-sandbox.base-version)
+    [[ "${v:-1}" == "$BASE_IMAGE_VERSION" ]]
+}
 
 do_build() {
-    local profile="$1" force="${2:-}"
+    local profile force="${2:-}"
+    profile=$(profile_image_owner "$1")
 
-    if [[ "$force" != "-f" ]] && pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null; then
+    if [[ "$force" != "-f" ]] && pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null \
+        && base_is_current "$BASE_IMAGE_NAME"; then
         ok "[1/2] ${BASE_IMAGE_NAME} exists (use build -f to rebuild)"
     else
         scaffold_base
         info "First build takes several minutes (~1.4 GB download)"
         build_image 1 "$BASE_IMAGE_NAME" "${SANDBOX_BASE}/base" "$force" \
-            --build-arg "HOST_UID=$(id -u)" --build-arg "HOST_GID=$(id -g)"
+            --build-arg "HOST_UID=$(id -u)" --build-arg "HOST_GID=$(id -g)" \
+            --label "dev-sandbox.base-version=${BASE_IMAGE_VERSION}"
     fi
 
     scaffold_profile "$profile"
     build_image 2 "$(profile_image "$profile")" "$(profile_home "$profile")" "$force" \
         --label "dev-sandbox.image-version=$(image_version "$profile")" --label "dev-sandbox.version=${VERSION}"
 
-    ok "Run with: dev-sandbox -p ${profile}"
-    if pcmd volume exists "$(profile_vol_pip "$profile")" 2>/dev/null; then
+    # For --userns keep-id podman needs a copy of the image with other file owners. It is
+    # made when the first container is created: do that now, not at the first start.
+    info "Preparing the image for the first start ..."
+    local id
+    if id=$(pcmd create --userns keep-id "$(profile_image "$profile")" true); then
+        pcmd rm "$id" >/dev/null
+    fi
+
+    ok "Run with: dev-sandbox -p $1"
+    if pcmd volume exists "$(profile_vol_local "$1")" 2>/dev/null; then
         info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
     fi
 }
@@ -1336,10 +1405,10 @@ do_run() {
 
     local image_name
     image_name=$(profile_image "$profile")
-    local vol_pip
-    vol_pip=$(profile_vol_pip "$profile")
-    local vol_root
-    vol_root=$(profile_vol_root "$profile")
+    local vol_local
+    vol_local=$(profile_vol_local "$profile")
+    local vol_rootconf
+    vol_rootconf=$(profile_vol_rootconf "$profile")
     local desc
     desc=$(get_profile_var "$profile" DESCRIPTION)
     local ssh_port
@@ -1358,6 +1427,8 @@ do_run() {
     built=$(image_label "$image_name" dev-sandbox.image-version)
     if [[ "$built" != "$(image_version "$profile")" ]]; then
         warn "Image ${image_name} is outdated (version ${built:-none}, now $(image_version "$profile")) — run build"
+    elif ! base_is_current "$image_name"; then
+        warn "Image ${image_name} was built on an outdated base image — run build"
     fi
 
     local project_dir
@@ -1407,13 +1478,10 @@ do_run() {
     get_profile_array_ref "$profile" VOLUMES extra_vols
     local vol_flags=()
     for vdir in "${extra_vols[@]}"; do
-        if [[ -n "$vdir" ]]; then
-            if [[ "$vdir" == /* || "$vdir" =~ \.\. ]]; then
-                err "Invalid volume path in profile: $vdir"
-                exit 1
-            fi
-            local vname="${profile}-sandbox-${vdir#.}"
-            vol_flags+=(-v "${vname}:/home/dev/${vdir}")
+        if [[ -n "$vdir" && "$vdir" != .local@* ]]; then      # .local is mounted below
+            local vname; vname=$(profile_vol "$profile" "$vdir")
+            [[ "$vdir" != *@* ]] || pcmd volume exists "$vname" || info "New shared volume: ${vname}"
+            vol_flags+=(-v "${vname}:/home/dev/${vdir%@*}")
         fi
     done
 
@@ -1488,6 +1556,9 @@ do_run() {
     env_flags+=(-e "TERM=xterm-256color")
     env_flags+=(-e "COLORTERM=truecolor")
     env_flags+=(-e "SANDBOX_PROFILE=${profile}")
+
+    # Shared .local: own names for bash history and git config
+    [[ "$vol_local" == "${profile}-sandbox-local" ]] || env_flags+=(-e "SANDBOX_LOCAL_SUFFIX=-${profile}")
 
     # Profile color for prompt
     local pcolor
@@ -1674,7 +1745,7 @@ do_run() {
     else
         info "  RAM/CPU:  ${effective_ram} MiB / ${cpu_label} cores (limits)"
     fi
-    info "  Image:    ${image_name}"
+    info "  Image:    ${image_name}$(from_note "$profile")"
     info "  Network:  ${net_label}"
     info "  SSH:      ${ssh_label}"
     info "  Privoxy:  ${privoxy_label}"
@@ -1684,8 +1755,8 @@ do_run() {
     echo ""
     echo -e "  ${GREEN}Persisted on exit:${NC}"
     echo -e "    ✓ Project files in ${project_dir}"
-    echo -e "    ✓ Root config — SSH keys, rules (${vol_root})"
-    echo -e "    ✓ pip, dotfiles, history (${vol_pip})"
+    echo -e "    ✓ Root config — SSH keys, rules (${vol_rootconf})"
+    echo -e "    ✓ pip, dotfiles, history (${vol_local})"
     # Collect extra volume names for compact display
     local vol_names=""
     for vdir in "${extra_vols[@]}"; do
@@ -1784,8 +1855,8 @@ do_run() {
         --user root \
         --userns keep-id \
         -v "${project_dir}:${mount_point}" \
-        -v "${vol_pip}:/home/dev/.local" \
-        -v "${vol_root}:/etc/sandbox" \
+        -v "${vol_local}:/home/dev/.local" \
+        -v "${vol_rootconf}:/etc/sandbox" \
         "${vol_flags[@]}" \
         -w "${mount_point}" \
         "${env_flags[@]}" \
@@ -1892,7 +1963,7 @@ do_exec() {
     [[ -n "$found" ]] || while read -r name; do
         [[ -n "$name" ]] || continue
         IFS='|' read -r src dst <<< "$(sandbox_project_mount "$name")"
-        if [[ "$src" == "$project_dir" && -n "$dst" ]]; then
+        if [[ -n "$dst" && "$src" -ef "$project_dir" ]]; then
             found="$name"; workdir="$dst"; break
         fi
     done < <(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}' 2>/dev/null)
@@ -1956,21 +2027,29 @@ do_clean() {   # PROFILE [--purge]
     local profile="$1" purge="${2:-}" failed=false
     local phome vols extra_vols=() v running
     phome=$(profile_home "$profile")
-    vols=("$(profile_vol_pip "$profile")" "$(profile_vol_root "$profile")")
+    vols=("$(profile_vol_rootconf "$profile")")
     get_profile_array_ref "$profile" VOLUMES extra_vols
+    [[ "${extra_vols[*]}" == *.local@* ]] || vols+=("${profile}-sandbox-local")
     for v in "${extra_vols[@]}"; do
-        [[ -z "$v" ]] || vols+=("${profile}-sandbox-${v#.}")
+        [[ -z "$v" || "$v" == *@* ]] || vols+=("$(profile_vol "$profile" "$v")")   # @ = shared, kept
     done
 
     running=$(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}') \
         || { err "Cannot list running sandboxes — nothing was removed"; exit 1; }
+    # sessions of profiles with FROM=<this one> use the image too
+    [[ -n "$running" || "$(profile_image_owner "$profile")" != "$profile" ]] \
+        || running=$(pcmd ps --filter "ancestor=$(profile_image "$profile")" --format '{{.Names}}' 2>/dev/null) || true
+    # and any session may use its volumes (.dir@<this one>)
+    [[ -n "$running" || "$purge" != "--purge" ]] \
+        || running=$(pcmd ps "${vols[@]/#/--filter=volume=}" --format '{{.Names}}' 2>/dev/null) || true
     if [[ -n "$running" ]]; then
         err "Profile '${profile}' is in use, close first: ${running//$'\n'/, }"
         exit 1
     fi
 
     info "Cleaning profile '${profile}' ..."
-    remove_podman_object image "$(profile_image "$profile")" || failed=true
+    # own name, not profile_image: with FROM only an image from before FROM is removed
+    remove_podman_object image "${profile}-sandbox-image" || failed=true
     if [[ -d "$phome" ]]; then
         rm -rf "$phome" && ok "Removed: ${phome}/" || failed=true
     fi
@@ -1984,6 +2063,7 @@ do_clean() {   # PROFILE [--purge]
         warn "Use: dev-sandbox -p ${profile} clean --purge"
     fi
 
+    [[ "${extra_vols[*]}" != *@* ]] || info "Shared volumes (@) are never removed here"
     if [[ "$failed" == true ]]; then
         err "Profile '${profile}' was NOT fully cleaned (see the errors above)"
         exit 1
@@ -2018,7 +2098,7 @@ do_profiles() {
 
         echo -e "  ${CYAN}${p}${NC}${marker}"
         echo -e "    ${desc}"
-        echo -e "    Image: ${img_status}"
+        echo -e "    Image: ${img_status}$(from_note "$p")"
         
         echo ""
     done
@@ -2050,6 +2130,7 @@ do_info() {
     echo ""
     info "Profile: ${profile}"
     echo "  ${desc}"
+    echo "  Image: $(profile_image "$profile")$(from_note "$profile")"
     echo ""
 
     echo "Runtime:"
@@ -2074,7 +2155,7 @@ do_info() {
     local vols=()
     get_profile_array_ref "$profile" VOLUMES vols
     for v in "${vols[@]}"; do
-        [[ -n "$v" ]] && echo "  ${v} → ${profile}-sandbox-${v#.}"
+        [[ -n "$v" ]] && echo "  ${v%@*} → $(profile_vol "$profile" "$v")"
     done
     echo ""
 
@@ -2110,11 +2191,11 @@ do_status() {
     local image_name
     image_name=$(profile_image "$profile")
     local phome
-    phome=$(profile_home "$profile")
-    local vol_pip
-    vol_pip=$(profile_vol_pip "$profile")
-    local vol_root
-    vol_root=$(profile_vol_root "$profile")
+    phome=$(profile_home "$(profile_image_owner "$profile")")
+    local vol_local
+    vol_local=$(profile_vol_local "$profile")
+    local vol_rootconf
+    vol_rootconf=$(profile_vol_rootconf "$profile")
     local desc
     desc=$(get_profile_var "$profile" DESCRIPTION)
 
@@ -2155,7 +2236,7 @@ do_status() {
 
     echo ""
     echo "Volumes:"
-    for v in  "${vol_root}" "${vol_pip}"; do
+    for v in  "${vol_rootconf}" "${vol_local}"; do
         if pcmd volume exists "$v" 2>/dev/null; then
             echo "  ✓ $v"
         else
@@ -2165,10 +2246,10 @@ do_status() {
     local extra_vols=()
     get_profile_array_ref "$profile" VOLUMES extra_vols
     for vdir in "${extra_vols[@]}"; do
-        if [[ -n "$vdir" ]]; then
-            local vname="${profile}-sandbox-${vdir#.}"
+        if [[ -n "$vdir" && "$vdir" != .local@* ]]; then
+            local vname; vname=$(profile_vol "$profile" "$vdir")
             if pcmd volume exists "$vname" 2>/dev/null; then
-                echo "  ✓ $vname (~/${vdir})"
+                echo "  ✓ $vname (~/${vdir%@*})"
             else
                 echo "  ✗ $vname (missing)"
             fi
@@ -2216,7 +2297,7 @@ ${GREEN}Commands:${NC}
                           -s/--session NAME from "ls", default: this directory's
   -- cmd ...              Start a new sandbox and run cmd instead of a shell
   status                  Show system status and image/volume health
-  clean [--purge]         Remove image and build files (--purge: also delete all volumes)
+  clean [--purge]         Remove image and build files (--purge: also its volumes, not the shared ones)
   help                    Show this help message
   version                 Show version
 
@@ -2402,6 +2483,7 @@ if [[ ${#ALL_PROFILES[@]} -eq 0 ]]; then
     echo "✗ ALL_PROFILES is empty — define at least one profile" >&2
     exit 1
 fi
+check_profile_definitions
 DEFAULT_PROFILE="${ALL_PROFILES[0]}"
 PROFILE="${DEFAULT_PROFILE}"
 USE_KRUN=true
@@ -2714,4 +2796,4 @@ case "${1:-}" in
         # No check_prereqs here: do_run runs it only when it must build.
         do_run "$PROFILE" "$@"
         ;;
-esac
+esac; exit $?   # same line: bash must not read on, the script may have been replaced meanwhile

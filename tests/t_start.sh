@@ -41,5 +41,15 @@ FAKE_RUNTIME=runc refused "podman with runc refused" "not crun with libkrun" -- 
 ds -p research -- true >/dev/null
 contains "research: firewall on by default" "$(podman_run_args)" "SANDBOX_FIREWALL=filtered"
 
+# the script is replaced (same file, new content) while the sandbox runs
+cp "$SCRIPT" "$T/copy.sh"
+cat > "$T/home/.dev-sandbox/ow.sh" << EOF
+_overwrite() { { head -c 300000 /dev/zero | tr '\\0' '\\n'; echo 'echo WRONG-CODE'; } > "$T/copy.sh"; }
+PRE_RUN_HOOKS+=(_overwrite)
+EOF
+out=$(SCRIPT="$T/copy.sh"; ds --config ow </dev/null)
+check        "replaced while running: the test did it" grep -q WRONG-CODE "$T/copy.sh"
+not_contains "… and the new content is not executed"   "$out" "WRONG-CODE"
+
 teardown
 summary

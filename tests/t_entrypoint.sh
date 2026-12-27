@@ -26,7 +26,7 @@ for profile in claude agy research vncgui; do
     # here means a variable was expanded on the host by mistake
     not_contains "$profile: no host HOME leaked" "$content" "$T/home"
     contains "$profile: env file for all sessions" "$content" "/run/sandbox-env.sh"
-    contains "$profile: git config kept in volume" "$content" 'GIT_CONFIG_GLOBAL="${HOME}/.local/etc/gitconfig"'
+    contains "$profile: git config kept in volume" "$content" 'GIT_CONFIG_GLOBAL="${HOME}/.local/etc/gitconfig${SANDBOX_LOCAL_SUFFIX:-}"'
 done
 
 teardown

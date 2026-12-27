@@ -178,6 +178,17 @@ PROFILE_test_COLOR="33"
 ALL_PROFILES=(claude research agy vncgui test)
 ```
 
+A second profile with the same image but its own login and history (nothing is built twice):
+
+```bash
+PROFILE_work_FROM=claude
+PROFILE_work_DESCRIPTION="Claude, work account"
+PROFILE_work_VOLUMES=(.claude .cache@claude)   # own .claude, shared .cache
+ALL_PROFILES+=(work)
+```
+
+See [FROM](docs/CONFIGURATION.md#same-image-other-volumes-from) for what can be shared.
+
 Settings resolve: CLI flag > Profile > Environment > Default.
 
 ### External config files

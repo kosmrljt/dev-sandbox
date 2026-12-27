@@ -74,6 +74,15 @@ not_contains "current version: no warning"     "$(FAKE_IMAGE_VERSION=$now-3 ds -
 not_contains "profile without its own version" "$(FAKE_IMAGE_VERSION=$now ds -- true)" "outdated"
 contains "status shows both versions"          "$(FAKE_IMAGE_VERSION=$now FAKE_BUILT_BY=1.2.0 ds status)" "version $now (now $now), built by dev-sandbox 1.2.0"
 
+# base image version: checked at start and at build
+contains "outdated base image: warning"        "$(FAKE_IMAGE_VERSION=$now FAKE_BASE_VERSION=0 ds -- true)" "outdated base image"
+not_contains "no base version counts as 1"     "$(FAKE_IMAGE_VERSION=$now ds -- true)" "outdated"
+contains "build renews an outdated base image" "$(FAKE_BASE_VERSION=0 ds build)" "[1/2] dev-sandbox-base built"
+contains "… and writes its version"            "$(cat "$FAKE_LOG")" "--label dev-sandbox.base-version="
+: > "$FAKE_LOG"
+ds build >/dev/null
+contains "build prepares the first start"      "$(cat "$FAKE_LOG")" "create --userns keep-id claude-sandbox-image true"
+
 # configs/decompile.sh: one step per part of RE_PARTS
 rm -r "$T/src"; cp -R "$REPO_DIR/configs/decompile.sh" "$REPO_DIR/configs/decompile_src" "$T/home/.dev-sandbox/"
 sed -i 's/^RE_PARTS=.*/RE_PARTS="dotnet cv"/' "$T/home/.dev-sandbox/decompile.sh"

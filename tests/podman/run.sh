@@ -39,7 +39,7 @@ for arg in "$@"; do
     esac
 done
 # p_clean.sh last: it removes the profile image
-[ ${#tests[@]} -gt 0 ] || tests=(p_start.sh p_firewall.sh p_session.sh p_clean.sh)
+[ ${#tests[@]} -gt 0 ] || tests=(p_start.sh p_firewall.sh p_session.sh p_from.sh p_clean.sh)
 
 # ── requirements ─────────────────────────────────────────────────────────
 [ "$(id -u)" -ne 0 ] || { echo "Run as a normal user." >&2; exit 1; }

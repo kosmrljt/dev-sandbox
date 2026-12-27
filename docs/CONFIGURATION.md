@@ -34,6 +34,9 @@ DEV_SANDBOX_RAM=16384         → 16384   (environment, feeds DEFAULT_RAM)
 (nothing set)                 → 4096    (DEFAULT_RAM)
 ```
 
+A profile with `FROM` takes what it does not set from that profile, before the environment
+and the default.
+
 Settings are resolved per run, so changing a runtime one takes effect on the next
 `dev-sandbox` with no rebuild. See [Rebuilding](#rebuilding) for the ones that don't.
 
@@ -135,6 +138,7 @@ Every setting follows the `DEFAULT_<NAME>` / `PROFILE_<profile>_<NAME>` pattern:
 | `CPUS` | *(empty)* | CPU cores. Empty = no limit (krun uses `nproc`). |
 | `COLOR` | `0` | ANSI prompt color (`32` green, `31` red, `33` yellow, `34` blue, `35` magenta). Marks trusted vs. untrusted profiles at a glance. |
 | `DESCRIPTION` | — | Shown by `profiles` / `status` / `info`. |
+| `FROM` | *(empty)* | Use the image and settings of another profile, with own volumes — see [FROM](#same-image-other-volumes-from). No `DEFAULT_FROM`. |
 
 **Network**
 
@@ -162,7 +166,7 @@ Every setting follows the `DEFAULT_<NAME>` / `PROFILE_<profile>_<NAME>` pattern:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VOLUMES` | `(.cache)` | Which `~/.<name>` dirs are persistent named volumes. Credentials, caches and settings go here. |
+| `VOLUMES` | `(.cache)` | Which `~/.<name>` dirs are persistent named volumes. Credentials, caches and settings go here. `.dir@name` is a shared volume — see [FROM](#same-image-other-volumes-from). |
 | `PODMAN_ARGS` | tmpfs for `/var/log`, `/tmp` | Raw `podman run` flags (tmpfs, `-p`, `--device`, `--shm-size`). Static — resolved when the profile is read. For run-time/dynamic flags, see [Run hooks](#run-hooks-prepost-run). |
 
 **Build — baked into the image (needs a rebuild)**
@@ -202,7 +206,7 @@ For arbitrary variables inside the container, use the CLI:
 
 ```bash
 dev-sandbox --env KEY=VALUE                 # set a value
-dev-sandbox --env KEY                        # forward KEY from the host
+dev-sandbox --env KEY                        # forward KEY from the host (use this for secrets)
 ```
 
 ---
@@ -215,6 +219,7 @@ dev-sandbox --env KEY                        # forward KEY from the host
 | pip/npm globals, scripts, dotfiles (`~/.local/etc`), git global config (`~/.local/etc/gitconfig`), bash history, seeded agent binaries | `<profile>-sandbox-local` volume → `~/.local` | yes |
 | SSH host keys, `startup.sh` / `startup.local.sh`, wrappers, Privoxy config (`config.local`), config backup | `<profile>-sandbox-rootconf` volume → `/etc/sandbox` | yes |
 | Agent credentials, caches, settings (`.claude`, `.gemini`, `.cache`, …) | `<profile>-sandbox-<name>` volumes → `~/.<name>` | yes |
+| Volumes shared with [`.dir@name`](#same-image-other-volumes-from) | `<name>-sandbox-<dir>` volume → `~/.<dir>` | yes, also after `clean --purge` of a profile that only uses it |
 | System (dnf) packages | the image | only by editing the profile and rebuilding |
 | Anything else outside `/app` and the mounted `~/…` paths | — | lost on exit (`--rm`) |
 
@@ -251,6 +256,64 @@ Build and run:
 dev-sandbox -p test build -f
 dev-sandbox -p test
 ```
+
+### Same image, other volumes (FROM)
+
+`FROM` makes a profile that uses the image and the settings of another one, but has its
+own volumes: a second login, separate history. Nothing is built twice.
+
+| | In `work` with `FROM=claude` |
+|---|---|
+| **Image**: `DNF`, `TOOLS`, `AGENTS`, `CTX`, `IMAGE_VERSION`, `ROOT_STARTUP`, `ROOT_WRAPPERS`, `DEV_DOTFILES` | always from `claude`; setting one in `work` is an error |
+| **Settings**: `USE_KRUN`, `RAM`, `CPUS`, `NET_MODE`, `RUN_PRIVOXY`, `PRIVOXY_SOCKS`, `SSH_PORT`, `SSH_KEY`, `ENV`, `ENV_PASS`, `PODMAN_ARGS`, `COLOR`, `DESCRIPTION` | from `claude`, unless `work` sets its own |
+| **`VOLUMES`** | the *list* is from `claude` unless `work` sets its own; the *content* is separate, except for `.dir@name` |
+| **`~/.local`, `/etc/sandbox`** (agent, packages, history, SSH host keys, startup scripts) | always own; `~/.local` can be shared with `.local@claude` |
+
+`dev-sandbox --config work -p work info` shows the result.
+
+```bash
+PROFILE_work_FROM=claude                       # a profile with its own image (one level only)
+PROFILE_work_DESCRIPTION="Claude, work account"
+PROFILE_work_COLOR="34"
+PROFILE_work_VOLUMES=(.claude .cache@claude)   # own .claude, the .cache of claude
+ALL_PROFILES+=(work)
+```
+
+Put it in `~/.dev-sandbox/work.sh` and start it with `dev-sandbox --config work -p work`.
+The first start creates the volumes and fills `~/.local` (the agent) and `~/.claude` from the
+image; log in once.
+
+| In `VOLUMES` | Volume | |
+|---|---|---|
+| `.claude` | `work-sandbox-claude` | only `work` |
+| `.cache@claude` | `claude-sandbox-cache` | shared with `claude`, which needs no change |
+| `.cache@shared` | `shared-sandbox-cache` | shared by all that write `@shared`; no `clean` removes it |
+| `.local@claude` | `claude-sandbox-local` | shared programs, see below |
+
+- `.dir@name` is the volume `name-sandbox-dir`: the name of a profile, or any name if all
+  profiles that share it write the same one (`.cache@shared`). It works for every profile,
+  also without `FROM`. The name is not checked: a start prints `New shared volume: …` when it
+  creates one, so a typo is visible.
+- Delete a volume that belongs to no profile with `podman volume rm shared-sandbox-cache`
+  (list: `podman volume ls --filter name=-sandbox-`).
+- `.local@claude` shares programs: one agent to update, the same `pip --user` packages, aliases
+  and tmux settings. Only between profiles with the same image. Bash history and git config
+  stay separate, in files with the profile's name (`~/.local/etc/gitconfig-work`). Agents that
+  keep their login in `~/.local/share` (OpenCode) share the login too.
+- `/etc/sandbox` (SSH host keys, startup scripts) is never shared.
+- Note that `ENV_PASS` (secrets) and `PODMAN_ARGS` (mounts, devices, ports) are inherited.
+- What you set replaces the inherited value, also with `+=`. To add, start from the other list:
+  `PROFILE_work_ENV=("${PROFILE_claude_ENV[@]}" A=1)`. `=()` clears it.
+- Give each profile its own `SSH_PORT`: the host keys differ, so `ssh` refuses a second
+  profile on the same port ("host identification has changed"). The same goes for ports in
+  `PODMAN_ARGS` if both run at once.
+- `clean --purge` keeps the image and the `@` volumes. The profile that owns a volume does
+  remove it, for the others too (refused while one of them is running).
+- The other profile's config must be loaded too: `--config decompile,re` (in this order,
+  a config may replace `ALL_PROFILES`).
+- Changing an existing profile to `FROM`: its volumes stay in use, `clean` removes its old image.
+- Share only between profiles you trust equally: through a shared `.cache`, `.local`,
+  `.config` or `.claude` one agent can run code in the other, and `.claude` contains the login.
 
 ---
 
@@ -318,6 +381,11 @@ Combine freely — `dev-sandbox --config devhw.sh --config _git-guard.sh` — an
 add-ons register by unique name, several coexist. `dev-sandbox -p <p> info` shows the
 resolved settings so you can confirm what a config changed.
 
+A config sets `PROFILE_*` and `DEFAULT_*` variables. The variables behind the command
+line options (`NET_MODE`, `ALLOW_DESTINATIONS`, `USE_KRUN`, `*_OVERRIDE` …) are reset
+after the configs are loaded, so setting them there has no effect: use
+`PROFILE_<name>_NET_MODE="locked"`, not `NET_MODE="locked"`.
+
 ### Run hooks (pre/post-run)
 
 A config can register functions that run around the container:
@@ -371,6 +439,7 @@ that copy it themselves). Such a config has to refresh it, or run `clean` before
 - `ALL_PROFILES=(devhw)` makes a config self-contained (only its profile is offered);
   `ALL_PROFILES=(claude devhw research)` adds to the built-ins.
 - Keep secrets out of config files — forward them with `ENV_PASS` / `--env KEY`.
+  A value given as `--env KEY=VALUE` is visible in the process list of the host.
 - An add-on config should do nothing unless its trigger is present (e.g. `run_ssh_proxy`
   only acts on `--proxy`), so it's safe to load by default.
 
@@ -391,6 +460,10 @@ The version is `IMAGE_VERSION` in `dev-sandbox.sh` (increased when the entrypoin
 Dockerfile changes), followed by the profile's own `PROFILE_<name>_IMAGE_VERSION` if it
 has one. Both are independent of the dev-sandbox version. `dev-sandbox -p <name> status`
 shows the version of the image and the dev-sandbox version that built it.
+
+The base image has its own number, `BASE_IMAGE_VERSION` (increased when the packages or
+tools in it change). A start warns when the profile image was built on an older base;
+`build` then rebuilds the base as well.
 
 Volumes have no version: they hold your data and are never replaced by a rebuild.
 Generated files in them are updated at the next start (see
@@ -415,7 +488,7 @@ Commands:
 dev-sandbox -p <profile> build        # rebuild profile (and base if missing)
 dev-sandbox -p <profile> build -f     # rebuild without cache (--no-cache; rebuilds base too)
 dev-sandbox -p <profile> clean        # remove the image and build files, ctx/ included (volumes kept)
-dev-sandbox -p <profile> clean --purge # the same AND all volumes
+dev-sandbox -p <profile> clean --purge # the same AND all volumes (shared ones, .dir@name, are kept)
 ```
 
 To refresh one dotfile without purging the whole profile, delete just that file from
@@ -449,7 +522,8 @@ dev-sandbox exec [-s NAME] [cmd …]    Shell (or cmd) as dev in a running sandb
                                       -s NAME from ls, default: this directory's
 dev-sandbox -- cmd …                  Start a new sandbox and run cmd instead of a shell
 dev-sandbox status                    Image/volume health and system info
-dev-sandbox clean [--purge]           Remove image and build files (--purge: also volumes)
+dev-sandbox clean [--purge]           Remove image and build files (--purge: also its volumes,
+                                      not the shared ones)
 dev-sandbox version | --version       Print version
 dev-sandbox help                      Full help
 

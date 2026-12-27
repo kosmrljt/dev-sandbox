@@ -34,6 +34,8 @@ else
     out=$(ds exec sh -c 'echo "user=$(id -un) dir=$(pwd)"')
     contains "runs as dev"                        "$out" "user=dev"
     contains "in the project directory"           "$out" "dir=/app/"
+    ln -sfn "$PROJ" "$DSTEST_DIR/link"
+    contains "also through a symlink to the project" "$(PROJ="$DSTEST_DIR/link" ds exec echo via-link)" "via-link"
 fi
 
 step "Second start in the same project is refused"
