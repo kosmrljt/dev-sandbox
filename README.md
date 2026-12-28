@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Adevelop)
 
-**Run AI coding agents in isolated Podman containers. The agent sees your project, not your home directory.**
+**Run AI coding agents in isolated Podman containers. The agent sees only the folder you start it in, not the rest of your files.**
 
 One self-contained bash script, with optional configs. No dependencies beyond Podman.
 Developed and used on Fedora 44 and 45, works on other Linux distributions with Podman.
@@ -24,27 +24,30 @@ In dev-sandbox it gets its own environment with only the current project directo
 
 ```bash
 # 1. Podman
-sudo dnf install podman crun-krun libkrun passt    # Fedora
-sudo apt install podman crun                       # Ubuntu 24.04+, Debian
+sudo dnf install podman crun-krun libkrun passt    # only Fedora
+sudo apt install podman crun                       # only Ubuntu 24.04+, Debian
 
 # 2. dev-sandbox (asks before each step, no root)
 curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/install.sh | bash
-
-# 3. Run it in your project
-cd ~/my-project
-dev-sandbox                 # Ubuntu, Debian: dev-sandbox --no-krun
-claude                      # inside: log in once; next time: claude --continue
 ```
 
-The first run builds the image (~1.6 GB, a few minutes). Later runs start quickly. Type `exit` to
-leave; logins, settings and pip packages are kept for the next time.
+Then put your files in one folder and start there, instead of `~/my-project` (your home directory itself is refused):
+
+```bash
+cd ~/my-project && dev-sandbox      # Ubuntu, Debian: add --no-krun
+```
+
+The first start builds the image (~1.6 GB, a few minutes). Then type `claude` and log in with your Claude
+account (paid plan). Type `exit` to leave: your files are in your folder; logins, settings and pip packages are kept too.
+
+**Next time:** the same `cd` and `dev-sandbox`, then `claude --continue`.
 
 The script alone is enough, the configs are extras:
 [manual install, update, removal](docs/CONFIGURATION.md#installing-and-updating).
 
 ## Profiles
 
-Every profile has its own logins and settings.
+Every profile has its own logins, settings and conversations.
 
 ```bash
 dev-sandbox                 # claude: Claude Code (default)
@@ -82,7 +85,7 @@ dev-sandbox --config datalab,no_logs        # a profile and an add-on
 | Add-on | |
 |---|---|
 | [`no_logs`](configs/no_logs.sh) | Agents do not send usage logs |
-| [`_git-guard`](configs/_git-guard.sh) | Blocks `git push` and destructive git commands (needs `build` with it once) |
+| [`_git-guard`](configs/_git-guard.sh) | Blocks `git push` and destructive git commands. Load it at every `build` |
 | [`run_ssh_proxy`](configs/run_ssh_proxy.sh) | Opens an SSH tunnel for `--proxy` |
 | [`add_args`](configs/add_args.sh) | Extra podman options for one session |
 | [`pin_name`](configs/pin_name.sh) | Fixed sandbox name for a directory |

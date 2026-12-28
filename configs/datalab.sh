@@ -1,5 +1,5 @@
 # datalab.sh — dev-sandbox config: data lab for several agents (Claude Code, agy,
-# OpenCode, Mistral Vibe) with Python, JupyterLab, GPU, Wayland GUI and audio.
+# OpenCode, Mistral Vibe) with Python, JupyterLab, GPU and Wayland windows; sound is optional.
 # A standard container (krun can't pass host devices/sockets).
 #
 #   dev-sandbox --config datalab build
@@ -11,18 +11,19 @@
 #   DL_NVIDIA=0     pass an NVIDIA GPU via CDI (needs nvidia-container-toolkit +
 #                   `nvidia-ctk cdi generate` on the host; then DL_NVIDIA=1)
 #   DL_WAYLAND=auto auto = share Wayland if available; on = require; off = never
-#   DL_AUDIO=auto   auto = share PipeWire/Pulse if available; on = require; off = never
+#   DL_AUDIO=off    off = no sound; auto = share PipeWire/Pulse if available; on = require.
+#                   Sharing also gives the sandbox the microphone
 #   DL_PORT=8888    JupyterLab port on the host, 127.0.0.1 only; 0 = not published
 #                   (a second sandbox at the same time needs another port)
 #
-# Host prereqs: a Wayland session (echo $WAYLAND_DISPLAY) and PipeWire
+# Host: a Wayland session (echo $WAYLAND_DISPLAY) and, for sound, PipeWire
 # (the usual Fedora default). Verify audio socket:  ls "$XDG_RUNTIME_DIR"/pipewire-0
 #
 # In the sandbox:
 #   jl | chrome      start in the background (jl url, jl log -f, jl stop, bgrun status)
 #   claude | agy | opencode | vibe      installed at first use (lab-agents help);
 #                    before every start: ~/.local/etc/agents/<name>.sh, yours to edit
-#   xwin with <cmd>  a program that needs X11, such as Java or cv2.imshow
+#   xwin with <cmd>  a program that needs X11, such as Java (Swing)
 #   lab-mcp          MCP servers for the agents: installed, but off until you
 #                    switch them on: lab-mcp on browser
 #
@@ -55,15 +56,15 @@ LAB_PARTS="${LAB_PARTS-science jupyter browser serena}"
 DL_GPU="${DL_GPU:-1}"
 DL_NVIDIA="${DL_NVIDIA:-0}"
 DL_WAYLAND="${DL_WAYLAND:-auto}"
-DL_AUDIO="${DL_AUDIO:-auto}"
+DL_AUDIO="${DL_AUDIO:-off}"
 DL_PORT="${DL_PORT:-8888}"
 
-PROFILE_datalab_DESCRIPTION="Data lab — ${LAB_AGENTS// /, } (GPU + Wayland + audio)"
+PROFILE_datalab_DESCRIPTION="Data lab — ${LAB_AGENTS// /, } (GPU + Wayland)"
 PROFILE_datalab_COLOR="34"            # blue prompt
 PROFILE_datalab_USE_KRUN=false        # required — pass host GPU/sockets
 PROFILE_datalab_SSH_PORT=0
 # Increase the number after changing datalab_src or the packages below
-PROFILE_datalab_IMAGE_VERSION="10-${LAB_PARTS// /+}"
+PROFILE_datalab_IMAGE_VERSION="11-${LAB_PARTS// /+}"
 # Copied into the image (/opt/ctx) at every build
 PROFILE_datalab_CTX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/datalab_src"
 

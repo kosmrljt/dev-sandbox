@@ -41,7 +41,12 @@ not_contains "… and its own history"              "$out" "used-by-dstesta"
 step "While one of them runs"
 session_start --config "$DSTEST_DIR/two.sh" -p dstesta
 out=$(ds --config "$DSTEST_DIR/two.sh" -p dstesta exec bash -c 'echo "in=$SANDBOX_PROFILE"')
-contains "exec -p enters that profile"            "$out" "in=dstesta"
+if [ "$DSTEST_KRUN" = true ]; then
+    # exec needs SSH with krun; the message shows that the right sandbox was found
+    contains "exec -p finds that profile (krun: needs SSH)" "$out" "was started without SSH"
+else
+    contains "exec -p enters that profile"        "$out" "in=dstesta"
+fi
 out=$(ds --config "$DSTEST_DIR/two.sh" -p dstestb exec true); rc=$?
 check    "exec -p of the other one is refused"    test "$rc" -ne 0
 contains "ls shows the profile"                   "$(ds ls)" "dstesta-proj"

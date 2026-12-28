@@ -6,5 +6,5 @@ duckdb==2.0.1
 sympy==1.14.0
 matplotlib==3.11.2
 pillow==13.0.0
-opencv-python==5.1.0.95      # cv2.imshow needs X11: xwin with python3 ...
+opencv-python-headless==5.1.0.95   # without cv2.imshow; 115 MB less than opencv-python
 unicorn==2.1.4

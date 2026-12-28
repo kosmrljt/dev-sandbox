@@ -28,6 +28,15 @@ contains "unknown part refused"            "$(LAB_PARTS=foo ds --config datalab 
 
 ds --config datalab -- true >/dev/null; args=$(podman_run_args)
 contains "Jupyter only on 127.0.0.1"       "$args" "-p 127.0.0.1:8888:8888"
+
+# sound: off by default; a profile on top turns it on for itself, without a build
+mkdir -p "$T/run"
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/run/pipewire-0"
+: > "$FAKE_LOG"; XDG_RUNTIME_DIR="$T/run" ds --config datalab -- true >/dev/null
+not_contains "sound is off by default"     "$(podman_run_args)" "pipewire-0"
+sed -i 's/^#DL_AUDIO=/DL_AUDIO=/' "$T/home/.dev-sandbox/work.sh"
+: > "$FAKE_LOG"; XDG_RUNTIME_DIR="$T/run" ds --config work -- true >/dev/null
+contains "work.sh turns it on"             "$(podman_run_args)" "$T/run/pipewire-0:/tmp/runtime-user/pipewire-0"
 contains "agents passed to the sandbox"    "$args" "-e LAB_AGENTS=claude agy opencode vibe"
 contains "jl gets the same port"           "$args" "-e JL_PORT=8888"
 DL_PORT=0 ds --config datalab -- true >/dev/null

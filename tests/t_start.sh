@@ -51,5 +51,13 @@ out=$(SCRIPT="$T/copy.sh"; ds --config ow </dev/null)
 check        "replaced while running: the test did it" grep -q WRONG-CODE "$T/copy.sh"
 not_contains "… and the new content is not executed"   "$out" "WRONG-CODE"
 
+# --tsi: only krun has this choice, a standard container ignores it
+out=$(ds --tsi)
+contains "--tsi: krun with TSI"               "$out" "krun microVM (TSI, forced)"
+refused_tsi=$(ds --tsi --allow a.b:443); check "--tsi + firewall refused (krun)" test $? -ne 0
+contains "… and says why"                     "$refused_tsi" "incompatible"
+out=$(ds --no-krun --tsi --allow a.b:443);    check "--no-krun: --tsi ignored" test $? -eq 0
+contains "… the firewall stays"               "$out" "filtered (a.b:443)"
+
 teardown
 summary

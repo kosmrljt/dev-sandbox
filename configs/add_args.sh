@@ -7,11 +7,12 @@
 #   without editing a profile. Nothing persists between runs.
 #
 # USAGE
-#   ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080' dev-sandbox --no-krun --config add_args
-#   ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080 -v /tmp/data:/data:ro' dev-sandbox --no-krun --config add_args
+#   ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080' dev-sandbox --tsi --config add_args
+#   ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080 -v /tmp/data:/data:ro' dev-sandbox --tsi --config add_args
 #   ADD_PODMAN_ARGS='--label "note=my test"' dev-sandbox --config add_args   # quotes work
 #
-# -p needs a standard container (--no-krun): it does not work with krun and passt.
+# -p with krun needs --tsi (then without --allow and --net locked). A standard container
+# ignores --tsi, so it can always be there.
 # Quoting follows xargs rules ('...' and "..." group words); nothing is
 # expanded or executed. The flags are appended after the profile's own
 # flags, just before the image name.

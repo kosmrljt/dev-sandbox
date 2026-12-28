@@ -65,6 +65,20 @@ A compromised session can plant persistent code.
 
 **Mitigation**: For a clean start: `dev-sandbox -p <profile> clean --purge`, then run again. This removes the image and **all** volumes of the profile — including `~/.claude` (agent login and settings), because hooks there run code too. Shared volumes (`.dir@name`) are kept: remove them with `podman volume rm`. If the profile uses `FROM`, clean the profile that has the image too.
 
+### Shared desktop, sound and devices
+
+Some profiles share more of the host than the project (`datalab`, `work.example`):
+
+- **Wayland**: programs in the sandbox can open windows on your desktop, and can read the clipboard while one of
+  their windows is active. Wayland does not normally let them see other windows or your keyboard, but this
+  depends on your desktop.
+- **Sound** (PipeWire), off by default: also gives access to the microphone. Turn it on with `DL_AUDIO=auto`.
+- **Devices** (`--device`): the sandbox can use the camera or USB device like you can.
+
+If you do not need windows, start with `DL_WAYLAND=off`. For a graphical program you do not trust, use
+`vncgui`: its desktop is separate from yours. Do not share the X11 socket of the host: any X11 program can read the
+keyboard and the screen of the others.
+
 ### sudo password
 
 - Generated on the host, only hash enters the container

@@ -1,6 +1,6 @@
 #!/bin/bash
 # xwin — one window on the Wayland desktop with an X11 display in it, for programs
-# that know only X11: Java (Swing), cv2.imshow of the opencv-python package, ...
+# that know only X11: Java (Swing), older tools, ...
 # It has its own window manager (openbox), so menus and dialogs do not depend on
 # the desktop.
 #

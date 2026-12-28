@@ -10,7 +10,14 @@
 # Devices plugged in later are not visible: plug them in first, then start.
 # Host: your user must be in the groups video and dialout.
 
-# Settings for datalab.sh go before this line, for example: DL_PORT="${DL_PORT:-8889}"
+# Options of datalab.sh for this profile, before the "source" line. They only change how the
+# sandbox starts, so no build is needed:
+#DL_PORT="${DL_PORT:-8889}"            # another port for JupyterLab
+#DL_AUDIO="${DL_AUDIO:-auto}"          # sound, also gives access to the microphone
+#DL_WAYLAND="${DL_WAYLAND:-off}"       # no windows on your desktop
+#
+# LAB_PARTS does not belong here if you also use datalab: the image is the same one for both.
+# Set it for both in ~/.bashrc:  export LAB_PARTS="science jupyter browser"
 source "$(dirname "${BASH_SOURCE[0]}")/datalab.sh"
 
 PROFILE_work_FROM=datalab

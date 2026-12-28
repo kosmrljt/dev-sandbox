@@ -2314,7 +2314,8 @@ ${GREEN}Profile & Config:${NC}
 ${GREEN}Runtime & Isolation:${NC}
   --krun                  Force krun microVM isolation (default)
   --no-krun               Use standard container (shares host kernel)
-  --tsi                   Force TSI networking (bypasses passt/firewall)
+  --tsi                   krun: force TSI networking (for open ports; no firewall)
+                          Ignored in a standard container
   --ram MiB               Memory limit (default: ${DEFAULT_RAM})
   --cpus N                CPU core limit (default: ${DEFAULT_CPUS:-all})
   --force                 Terminate existing session for directory and restart
@@ -2725,6 +2726,8 @@ if [[ -z "$_effective_net" ]]; then
 fi
 _effective_net="${_effective_net:-open}"
 
+# --tsi is about krun: a standard container ignores it
+[[ "$(effective_krun "$PROFILE")" == "true" ]] || TSI_OVERRIDE=false
 if [[ "$TSI_OVERRIDE" == "true" ]] && [[ "$_effective_net" == "locked" || "$_effective_net" == "filtered" || ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
     err "--tsi and network restrictions are incompatible"
     err "TSI bypasses nftables — firewall rules have no effect"
