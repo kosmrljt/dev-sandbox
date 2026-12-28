@@ -3,7 +3,7 @@
 # (start, status, log, hooks, stop) with a small service instead of Chromium.
 source "$(dirname "$0")/lib.sh"
 setup
-cp -r "$REPO_DIR/configs/datalab.sh" "$REPO_DIR/configs/datalab_src" "$T/home/.dev-sandbox/"
+cp -R "$REPO_DIR/configs/datalab.sh" "$REPO_DIR/configs/datalab_src" "$T/home/.dev-sandbox/"
 cp "$REPO_DIR/configs/work.example.sh" "$T/home/.dev-sandbox/work.sh"
 SRC="$T/home/.dev-sandbox/datalab_src"
 H="$T/home/.dev-sandbox/datalab"

@@ -12,7 +12,7 @@ check what would have been passed to `podman run`. Run them as a normal user.
 
 | File | Checks |
 |---|---|
-| `t_syntax.sh` | `bash -n` and `shellcheck` of the script |
+| `t_syntax.sh` | `bash -n` and `shellcheck` of every script in the repository, and `bash -n` of the entrypoint generated from every config |
 | `t_entrypoint.sh` | the generated `entrypoint.sh` of each profile is valid bash and has no host values leaked into it (escaping in the generator) |
 | `t_config.sh` | `--config`: a bare name only from `~/.dev-sandbox`, never from the project; not taken from the arguments of a command |
 | `t_args.sh` | unknown arguments, invalid profile values and bad `--allow` are refused |
