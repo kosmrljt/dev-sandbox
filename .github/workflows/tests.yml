@@ -6,6 +6,8 @@
       paths:
         - 'dev-sandbox.sh'
         - 'tests/**'
+        - 'install.sh'
+        - 'configs/**'
         - '.github/workflows/tests.yml'
     pull_request:
     workflow_dispatch:        # "Run workflow" button in the Actions tab

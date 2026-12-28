@@ -88,7 +88,9 @@ fi
 SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
-VERSION="1.1.4"                         # dev-sandbox version
+VERSION="1.2.0"                         # dev-sandbox version
+IMAGE_VERSION=4                         # increase when a change needs new images (entrypoint, Dockerfile)
+BASE_IMAGE_VERSION=1                    # increase after changing BASE_OS, BASE_DNF_PACKAGES, BASE_EXTERNAL_TOOLS
 
 # Base OS
 BASE_OS="fedora:44"
@@ -145,7 +147,8 @@ BASE_DNF_PACKAGES=(
 # ── Base image external tools (binary, not from DNF) ──
 BASE_EXTERNAL_TOOLS=(
     # DuckDB — SQL analytics on local files (pinned; v2 ships .tar.gz)
-    'DUCK_VER=v2.0.1
+    '# DuckDB
+     DUCK_VER=v2.0.1
      && DUCK_ARCH=$(uname -m | sed "s/x86_64/amd64/;s/aarch64/arm64/")
      && TMP=$(mktemp -d)
      && curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCK_VER}/duckdb-cli-linux-${DUCK_ARCH}.tar.gz" -o "$TMP/duckdb.tar.gz"
@@ -153,10 +156,6 @@ BASE_EXTERNAL_TOOLS=(
      && install -m 0755 "$(find "$TMP" -type f -name duckdb | head -n1)" /usr/local/bin/duckdb
      && rm -rf "$TMP"
      && duckdb --version'
-
-    # Bun — fast JS/TS runtime
-    'curl -fsSL https://bun.sh/install | bash
-     && mv /root/.bun/bin/bun /usr/local/bin/ && rm -rf /root/.bun'
 )
 
 
@@ -168,17 +167,19 @@ BASE_EXTERNAL_TOOLS=(
 # ═══════════════════════════════════════════════════════════════════════
 
 DEFAULT_USE_KRUN=true                   # krun microVM (false = standard container)
-DEFAULT_NET_MODE="open"                 # open, locked, filtered
+DEFAULT_NET_MODE="open"                 # open, internet (no local network), filtered, locked
 DEFAULT_SSH_PORT=0                      # 0 = no SSH server
 DEFAULT_SSH_KEY=""                      # Path to public key
 DEFAULT_RUN_PRIVOXY=false               # Privoxy HTTP proxy
 DEFAULT_PRIVOXY_SOCKS="host.containers.internal:1080"
 DEFAULT_RAM="${DEV_SANDBOX_RAM:-4096}"   # Override with: DEV_SANDBOX_RAM=8192 dev-sandbox
 DEFAULT_CPUS="${DEV_SANDBOX_CPUS:-}"    # Empty = no limit. Override with: DEV_SANDBOX_CPUS=8 dev-sandbox
+DEFAULT_CTX=""                          # Directory with files for the build, copied to /opt/ctx in the image
+DEFAULT_IMAGE_VERSION=""                # Profile's own image version, increase when its image must be rebuilt
 DEFAULT_COLOR="0"                       # Prompt color (0=default, 32=green, 31=red, 33=yellow, 34=blue)
 DEFAULT_ENV=()                          # Extra env vars set in container (KEY=VALUE)
 DEFAULT_ENV_PASS=()                     # Env vars passed through from host (KEY only, no values in script)
-DEFAULT_VOLUMES=(.cache)
+DEFAULT_VOLUMES=(.cache)                # ~/.dir as volumes; .dir@name = shared volume name-sandbox-dir
 DEFAULT_PODMAN_ARGS=(
     --tmpfs /var/log:rw,size=50m,mode=1777
     --tmpfs /tmp:rw,size=400m,mode=1777
@@ -239,6 +240,7 @@ bind p display-popup -E -w 80% -h 80%
 #
 #  Each profile only defines what differs from defaults above.
 #  New profile: add overrides and the name to ALL_PROFILES.
+#  PROFILE_<name>_FROM=<other>: image and settings of <other>, own volumes.
 #
 #  All DEFAULT_* variables can be overridden per profile with
 #  PROFILE_<name>_<variable>. CLI flags override both.
@@ -277,9 +279,11 @@ if [ ! -f "$cfg" ]; then
         echo "▶ Config restored from rootconf backup"
     fi
 fi
-if [ -f "$cfg" ]; then
-    cp "$cfg" "$rootbackup" 2>/dev/null || true
+# read as dev: $cfg can be a link to a file that only root may read
+if runuser -u "${U}" -- cat "$cfg" > "$rootbackup.tmp" 2>/dev/null; then
+    mv "$rootbackup.tmp" "$rootbackup"
 fi
+rm -f "$rootbackup.tmp"
 '
 
 # Claude wrapper — checks config before starting
@@ -327,9 +331,10 @@ PROFILE_agy_VOLUMES=(
 
 PROFILE_research_DESCRIPTION="Research sandbox — untrusted agents"
 PROFILE_research_COLOR="31"             # Red prompt — untrusted
-PROFILE_research_USE_KRUN=true          # VM isolation (SSH off → passt → firewall works)
-PROFILE_research_SSH_PORT=0             # No SSH (enables passt for firewall)
+PROFILE_research_USE_KRUN=true          # VM isolation
+PROFILE_research_SSH_PORT=0             # No SSH
 PROFILE_research_RUN_PRIVOXY=true
+PROFILE_research_NET_MODE="filtered"   # Only the SOCKS proxy is reachable (add more with --allow)
 PROFILE_research_AGENTS=(
     # Uncomment or add as needed
     # 'pip install --user aider-chat'
@@ -352,7 +357,7 @@ PROFILE_research_PODMAN_ARGS=(
 
 PROFILE_vncgui_DESCRIPTION="GUI sandbox — VNC + XFCE for graphical apps"
 PROFILE_vncgui_COLOR="35"               # Purple prompt
-PROFILE_vncgui_USE_KRUN=false           # Standard container (device access)
+PROFILE_vncgui_USE_KRUN=false           # Standard container; --krun works too
 PROFILE_vncgui_SSH_PORT=2231
 PROFILE_vncgui_DNF=(
     tigervnc-server
@@ -502,7 +507,6 @@ pcmd() {
     podman "${PODMAN_GLOBAL_FLAGS[@]}" "$@"
 }
 
-# Read profile variable: check PROFILE_<name>_<var> first, then DEFAULT_<var>
 # krun on/off for a profile: --krun/--no-krun > PROFILE_<p>_USE_KRUN > DEFAULT_USE_KRUN
 effective_krun() {
     local v
@@ -514,38 +518,49 @@ effective_krun() {
     echo "${v:-$USE_KRUN}"
 }
 
-get_profile_var() {
-    local profile="$1" var="$2"
-    local ref="PROFILE_${profile}_${var}"
-    if [[ -n "${!ref+x}" ]]; then
-        echo "${!ref}"
-    else
-        local def="DEFAULT_${var}"
-        echo "${!def:-}"
+# Name of the variable that holds a setting: the profile's own, that of its FROM, the default
+setting_name() {   # PROFILE VAR
+    local from; from=$(profile_image_owner "$1")
+    if   declare -p "PROFILE_$1_$2"      &>/dev/null; then echo "PROFILE_$1_$2"
+    elif declare -p "PROFILE_${from}_$2" &>/dev/null; then echo "PROFILE_${from}_$2"
+    else echo "DEFAULT_$2"
     fi
 }
 
-# Read profile array: check PROFILE_<name>_<var>[@] first, then DEFAULT_<var>[@]
-# Usage: local arr=($(get_profile_array profile VAR))
-# NOTE: for arrays with spaces in elements, use get_profile_array_ref instead
-get_profile_array_ref() {
-    local profile="$1" var="$2" target="$3"
-    local ref="PROFILE_${profile}_${var}[@]"
-    local def="DEFAULT_${var}[@]"
-    if [[ -n "$(declare -p "PROFILE_${profile}_${var}" 2>/dev/null)" ]]; then
-        eval "${target}=(\"\${${ref}}\")"
-    elif [[ -n "$(declare -p "DEFAULT_${var}" 2>/dev/null)" ]]; then
-        eval "${target}=(\"\${${def}}\")"
+get_profile_var() {   # PROFILE VAR
+    local ref; ref=$(setting_name "$1" "$2")
+    echo "${!ref:-}"
+}
+
+# Read a profile array into TARGET (an array of the caller)
+get_profile_array_ref() {   # PROFILE VAR TARGET
+    local ref; ref=$(setting_name "$1" "$2")
+    if declare -p "$ref" &>/dev/null; then
+        eval "$3=(\"\${${ref}[@]}\")"
     else
-        eval "${target}=()"
+        eval "$3=()"
     fi
 }
 
 # Derive names from profile
-profile_image()      { echo "${1}-sandbox-image"; }
+profile_image_owner()        { local from="PROFILE_${1}_FROM"; echo "${!from:-$1}"; }   # FROM = use that profile's image
+profile_image()      { echo "$(profile_image_owner "$1")-sandbox-image"; }
+from_note()          { [[ "$(profile_image_owner "$1")" == "$1" ]] || echo " (from $(profile_image_owner "$1"))"; }
 profile_home()       { echo "${SANDBOX_BASE}/${1}"; }
-profile_vol_pip()    { echo "${1}-sandbox-local"; }
-profile_vol_root()   { echo "${1}-sandbox-rootconf"; }
+profile_vol_local()    {   # ~/.local: the profile's own, or shared with ".local@owner" in VOLUMES
+    local vols v
+    get_profile_array_ref "$1" VOLUMES vols
+    for v in "${vols[@]}"; do
+        [[ "$v" != .local@* ]] || { profile_vol "$1" "$v"; return; }
+    done
+    echo "${1}-sandbox-local"
+}
+profile_vol_rootconf()   { echo "${1}-sandbox-rootconf"; }
+profile_vol()        {   # PROFILE DIR[@OWNER] (.cache@shared = volume shared-sandbox-cache)
+    local dir="${2%@*}" owner="$1"
+    [[ "$2" != *@* ]] || owner="${2##*@}"
+    echo "${owner}-sandbox-${dir#.}"
+}
 
 # ═══════════════════════════════════════════════════════════════════════
 #  INTERNAL — Prerequisites check
@@ -578,10 +593,10 @@ check_prereqs() {
     fi
 
     if [[ "$(effective_krun "$PROFILE")" == "true" ]]; then
-        if crun --version 2>/dev/null | grep -q '+LIBKRUN'; then
+        if crun --version 2>/dev/null | grep -c '+LIBKRUN' >/dev/null; then
             ok "crun + libkrun"
         else
-            err "crun-krun not installed: sudo dnf install crun-krun"
+            err "crun-krun not installed: sudo dnf install crun-krun (or use --no-krun)"
             missing=1
         fi
         # crun can be built with krun support while the library itself is missing
@@ -591,7 +606,7 @@ check_prereqs() {
             err "libkrun not found: sudo dnf install libkrun (or use --no-krun)"
             missing=1
         fi
-        # passt: krun networking for --allow / --net locked / sessions without SSH
+        # passt: krun networking (without it only --tsi would work)
         if ! command -v passt &>/dev/null; then
             err "passt not installed: sudo dnf install passt (or use --no-krun)"
             missing=1
@@ -615,10 +630,92 @@ check_prereqs() {
     fi
 }
 
+# A typo in a profile must not silently weaken the sandbox
+check_profile_settings() {
+    local var val
+    for var in NET_MODE USE_KRUN RUN_PRIVOXY; do
+        val=$(get_profile_var "$1" "$var")
+        [[ "${var}=${val}" =~ ^(NET_MODE=(open|internet|filtered|locked)?|(USE_KRUN|RUN_PRIVOXY)=(true|false)?)$ ]] && continue
+        err "Invalid ${var} '${val}' in profile '$1' (NET_MODE: open, internet, filtered, locked; others: true, false)"
+        exit 1
+    done
+}
+
+# FROM and VOLUMES of all profiles: a typo must not give an empty or a shared sandbox
+check_profile_definitions() {
+    local p from var v vols msg re='^\.?[A-Za-z0-9][A-Za-z0-9_.-]*(@[A-Za-z0-9][A-Za-z0-9_.-]*)?$'
+    for p in "${ALL_PROFILES[@]}"; do
+        msg="" from="PROFILE_${p}_FROM"; from="${!from:-}"
+        if [[ -n "$from" ]]; then
+            var="PROFILE_${from}_FROM"
+            if [[ -z "$(compgen -v "PROFILE_${from}_")" ]]; then
+                msg="FROM: no profile '${from}' (a typo, or its --config is not loaded)"
+            elif [[ -n "${!var:-}" ]]; then
+                msg="FROM: '${from}' has no image of its own, use FROM=${!var}"
+            fi
+            for v in DNF TOOLS AGENTS CTX IMAGE_VERSION ROOT_STARTUP ROOT_WRAPPERS DEV_DOTFILES; do
+                [[ -n "$msg" ]] || ! declare -p "PROFILE_${p}_${v}" &>/dev/null \
+                    || msg="${v} has no effect: the image is from '${from}', set it there"
+            done
+        fi
+        if [[ -z "$msg" ]]; then
+            get_profile_array_ref "$p" VOLUMES vols
+            for v in "${vols[@]}"; do      # rootconf is never shared, .local only with the same image
+                if [[ "$v" == .local@* && "$v" =~ $re ]]; then
+                    [[ "$(profile_image_owner "${v#*@}")" == "$(profile_image_owner "$p")" ]] \
+                        || msg="VOLUMES: '${v}' needs a profile with the same image"
+                    continue
+                fi
+                [[ -z "$v" ]] || [[ "$v" =~ $re && ! "$v" =~ ^\.?(local|rootconf)(@|$) ]] \
+                    || msg="VOLUMES: invalid '${v}' (use .dir or .dir@name)"
+            done
+        fi
+        [[ -z "$msg" ]] || { err "Profile '${p}': ${msg}"; exit 1; }
+    done
+}
+
+# crun before 1.27.1 ignores krun.use_passt → TSI, firewall has no effect
+check_krun_runtime() {   # NET_MODE USES_PASST(true|false)
+    local runtime out
+    runtime=$(pcmd info --format '{{.Host.OCIRuntime.Path}}' 2>/dev/null) || true
+    out=$("${runtime:=crun}" --version 2>/dev/null) || true
+    if ! [[ "$out" =~ ^crun\ version\ ([0-9.]*).*\+LIBKRUN ]]; then
+        err "Podman runtime '${runtime}' is not crun with libkrun — install crun-krun or use --no-krun (weaker isolation)"
+        exit 1
+    fi
+    local ver="${BASH_REMATCH[1]}"
+    if [[ "$2" != true ]] || printf '%s\n' 1.27.1 "$ver" | sort -VC; then
+        return 0
+    fi
+    if [[ "$1" != open ]]; then
+        err "Network '$1' cannot be enforced: crun ${ver} has no passt support for krun — update to 1.27.1+ or use --no-krun"
+        exit 1
+    fi
+    warn "crun ${ver} has no passt support for krun (needs 1.27.1+) — --allow and --net locked will not work"
+}
+
 # ═══════════════════════════════════════════════════════════════════════
 #  INTERNAL — Scaffold (generate build files from config)
 #  Creates Dockerfile and entrypoint.sh in ~/.dev-sandbox/<profile>/
 # ═══════════════════════════════════════════════════════════════════════
+
+# Install command without comments, on one line
+one_line() { sed -E 's/(^|[[:space:]])#.*$//' <<< "$1" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//'; }
+
+# Dockerfile RUN lines for install commands; a first line "# Name" is shown in the build
+run_lines() {   # KIND COMMANDS...
+    # Cleaned up in the same step: a file deleted in a later one still takes space in the
+    # image. A trap, so that it works after any command and keeps its exit code.
+    local clean="trap 'rm -rf /tmp/* /tmp/.[!.]* ~/.npm/_cacache ~/.npm/_logs ~/.cache/pip ~/.cache/uv 2>/dev/null' EXIT"
+    local kind="$1" item cmd name
+    for item in "${@:2}"; do
+        cmd=$(one_line "$item")
+        [[ -n "$cmd" ]] || continue
+        name="..."
+        [[ "$item" =~ ^[[:space:]]*#\ *([A-Za-z0-9\ ._+-]+) ]] && name="${BASH_REMATCH[1]} ..."
+        echo "RUN ${clean}; (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing ${kind} ${name}\" && ${cmd}"
+    done
+}
 
 scaffold_base() {
     local base_home="${SANDBOX_BASE}/base"
@@ -629,15 +726,8 @@ scaffold_base() {
     local packages_joined
     packages_joined=$(printf '%s ' "${BASE_DNF_PACKAGES[@]}")
 
-    local external_runs=""
-    for tool in "${BASE_EXTERNAL_TOOLS[@]}"; do
-        local clean
-        clean=$(echo "$tool" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-        if [ -n "$clean" ]; then
-            external_runs="${external_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing external tool ...\" && ${clean}
-"
-        fi
-    done
+    local external_runs
+    external_runs=$(run_lines "external tool" "${BASE_EXTERNAL_TOOLS[@]}")
 
     cat > "${base_home}/Dockerfile" << DEOF
 FROM ${BASE_OS}
@@ -650,7 +740,7 @@ RUN echo "▶ Creating dev user ..." && \\
     useradd -u \${HOST_UID} -g \${HOST_GID} -m -s /bin/bash dev 2>/dev/null || true
 
 RUN echo "▶ Installing system packages (this may take a few minutes) ..." && \\
-    dnf install -y \\
+    dnf install -y --setopt=max_parallel_downloads=10 \\
         ${packages_joined} \\
     && dnf clean all && \\
     echo "✓ System packages installed"
@@ -696,9 +786,22 @@ generate_profile_dockerfile() {
     local phome
     phome=$(profile_home "$profile")
 
-    local ctx_copy=""
-    if [[ -d "${phome}/ctx" ]]; then
-        ctx_copy="COPY ctx /opt/ctx"
+    # The profile's own files: a fresh copy for every build
+    # (a part "setup/" goes in before TOOLS, the rest last: changing it repeats nothing)
+    local ctx_first="" ctx_last="" ctx_src
+    ctx_src=$(get_profile_var "$profile" CTX)
+    if [[ -n "$ctx_src" ]]; then
+        [[ -d "$ctx_src" ]] || { err "PROFILE_${profile}_CTX is not a directory: ${ctx_src}"; exit 1; }
+        rm -rf "${phome}/ctx" "${phome}/ctx-setup"
+        cp -a "$ctx_src" "${phome}/ctx"
+        chmod -R u+rwX,a+rX "${phome}/ctx"
+    fi
+    if [[ -n "$ctx_src" && -d "${phome}/ctx/setup" ]]; then
+        mv "${phome}/ctx/setup" "${phome}/ctx-setup"
+        ctx_first="COPY ctx-setup /opt/ctx/setup"
+        ctx_last="COPY ctx /opt/ctx"
+    elif [[ -d "${phome}/ctx" ]]; then
+        ctx_first="COPY ctx /opt/ctx"
     fi
 
     local extra_dnf=()
@@ -707,44 +810,32 @@ generate_profile_dockerfile() {
     if [[ ${#extra_dnf[@]} -gt 0 ]] && [[ -n "${extra_dnf[0]:-}" ]]; then
         local pkgs
         pkgs=$(printf '%s ' "${extra_dnf[@]}")
-        dnf_line="RUN echo \"▶ Installing profile packages ...\" && dnf install -y ${pkgs} && dnf clean all && echo \"✓ Profile packages installed\""
+        dnf_line="RUN echo \"▶ Installing profile packages ...\" && dnf install -y --setopt=max_parallel_downloads=10 ${pkgs} && dnf clean all && echo \"✓ Profile packages installed\""
     fi
 
     local extra_tools=()
     get_profile_array_ref "$profile" TOOLS extra_tools
-    local tools_runs=""
-    for tool in "${extra_tools[@]}"; do
-        local clean
-        clean=$(echo "$tool" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-        if [ -n "$clean" ]; then
-            tools_runs="${tools_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing tool ...\" && ${clean}
-"
-        fi
-    done
+    local tools_runs
+    tools_runs=$(run_lines "tool" "${extra_tools[@]}")
 
     local agents=()
     get_profile_array_ref "$profile" AGENTS agents
-    local agent_runs=""
-    for agent in "${agents[@]}"; do
-        local clean
-        clean=$(echo "$agent" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-        if [ -n "$clean" ]; then
-            agent_runs="${agent_runs}RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing agent ...\" && ${clean}
-"
-        fi
-    done
+    local agent_runs
+    agent_runs=$(run_lines "agent" "${agents[@]}")
 
     cat > "${phome}/Dockerfile" << DEOF
 FROM ${BASE_IMAGE_NAME}:latest
 
-${ctx_copy}
-
 ${dnf_line}
+
+${ctx_first}
 
 ${tools_runs}
 USER dev
 ${agent_runs}
 USER root
+
+${ctx_last}
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
@@ -785,7 +876,7 @@ WRAPEOF"
     local agent_cmds=""
     for a in "${agents[@]}"; do
         local clean
-        clean=$(echo "$a" | sed -E 's/(^|[[:space:]])#.*$//' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+        clean=$(one_line "$a")
         [[ -n "$clean" ]] && agent_cmds="${agent_cmds}${clean}
 "
     done
@@ -919,98 +1010,15 @@ STARTUPEOF
 ${wrapper_init_block}
 ${agent_wrapper_block}
 
-    # ── 4. Run startup hooks ──
-    if [ -f "\${ROOTCONF}/startup.sh" ]; then
-        ( set +e; source "\${ROOTCONF}/startup.sh" ) || \
-            echo "⚠ startup.sh exited non-zero — continuing"
-    fi
-    if [ -f "\${ROOTCONF}/startup.local.sh" ]; then
-        ( set +e; source "\${ROOTCONF}/startup.local.sh" ) || \
-            echo "⚠ startup.local.sh exited non-zero — continuing"
-    fi
-
-    # Install wrappers into PATH (symlinks → edits in the volume take effect live)
-    if [ -d "\${ROOTCONF}/wrappers" ]; then
-        for w in "\${ROOTCONF}/wrappers/"*; do
-            case "\$w" in *.bak|*.new) continue ;; esac
-            if [ -f "\$w" ]; then
-                chmod +x "\$w"
-                ln -sf "\$w" "/usr/local/bin/\$(basename "\$w")"
-            fi
-        done
-    fi
-
-    # ── 5. Dev dotfiles (from .local volume) ──
-    runuser -u "\${U}" -- mkdir -p "\${H}/.local/etc" || true
-${dotfiles_init_block}
-
-    # ── 6. SSH server ──
-    if [ "\${SANDBOX_SSHD:-}" = "true" ]; then
-        mkdir -p "\${ROOTCONF}/sshd"
-        if [ ! -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" ]; then
-            echo "▶ Generating SSH host keys ..."
-            ssh-keygen -t ed25519 -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" -N "" -q
-            ssh-keygen -t rsa -b 4096 -f "\${ROOTCONF}/sshd/ssh_host_rsa_key" -N "" -q
-        fi
-        cp "\${ROOTCONF}/sshd/ssh_host_"* /etc/ssh/ 2>/dev/null || true
-        chmod 600 /etc/ssh/ssh_host_*_key
-        chmod 644 /etc/ssh/ssh_host_*_key.pub
-
-        # Install SSH public key for passwordless auth
-        if [ -f "\${SANDBOX_SSH_KEY:-/dev/null}" ]; then
-            mkdir -p "\${H}/.ssh"
-            cp "\${SANDBOX_SSH_KEY}" "\${H}/.ssh/authorized_keys"
-            chmod 700 "\${H}/.ssh"
-            chmod 600 "\${H}/.ssh/authorized_keys"
-            chown -R "\${U}:\${U}" "\${H}/.ssh"
-            echo "▶ SSH key auth configured"
-        fi
-
-        # Enable TCP forwarding (required for VS Code Remote SSH)
-        mkdir -p /etc/ssh/sshd_config.d
-        echo "AllowTcpForwarding yes" > /etc/ssh/sshd_config.d/99-sandbox.conf
-
-        /usr/sbin/sshd -e
-        echo "▶ SSH server started"
-    fi
-
-    # ── 7. Privoxy (HTTP → SOCKS5 proxy) ──
-    if [ "\${SANDBOX_PRIVOXY:-}" = "true" ]; then
-        PRIVOXY_CONF="\${ROOTCONF}/privoxy"
-        mkdir -p "\${PRIVOXY_CONF}"
-
-        # Base config in the volume (yours to edit); the running config is put
-        # together in /run on every start: base + config.local + forward line
-        managed_write "\${PRIVOXY_CONF}/config" 0644 << 'PXYEOF'
-# Privoxy base config — edit freely; config.local is appended and the
-# SOCKS forward line (from --privoxy-socks) is added at start
-
-listen-address  127.0.0.1:8118
-toggle  1
-enable-remote-toggle  0
-enable-remote-http-toggle  0
-enable-edit-actions  0
-
-logdir /var/log/privoxy
-logfile privoxy.log
-debug  4096
-PXYEOF
-        SOCKS_DEST="\${SANDBOX_PRIVOXY_SOCKS:-host.containers.internal:1080}"
-        PRIVOXY_RUN=/run/sandbox-privoxy.conf
-        {
-            grep -v '^forward-socks5t' "\${PRIVOXY_CONF}/config"
-            [ -f "\${PRIVOXY_CONF}/config.local" ] && cat "\${PRIVOXY_CONF}/config.local"
-            echo "forward-socks5t / \${SOCKS_DEST} ."
-        } > "\${PRIVOXY_RUN}"
-
-        mkdir -p /var/log/privoxy
-        chown privoxy:privoxy /var/log/privoxy 2>/dev/null || true
-        privoxy --no-daemon "\${PRIVOXY_RUN}" &
-        echo "▶ Privoxy started (:8118 → SOCKS5 \${SOCKS_DEST})"
-    fi
-
-    # ── 8. Firewall (nftables) ──
-    if [ "\${SANDBOX_FIREWALL:-}" = "filtered" ]; then
+    # ── 4. Firewall (nftables) ──
+    # Before anything runs that dev could have prepared (startup hooks, SSH):
+    # a connection opened earlier would stay open.
+    # Allowed names always resolve to the addresses the firewall allows (also without DNS)
+    pin_host() {   # IP NAME
+        [ "\$1" = "\$2" ] || grep -qxF "\$1 \$2" /etc/hosts || echo "\$1 \$2" >> /etc/hosts
+    }
+    # filtered: only the allowed destinations. internet: everything except the local network
+    if [ "\${SANDBOX_FIREWALL:-}" = "filtered" ] || [ "\${SANDBOX_FIREWALL:-}" = "internet" ]; then
         if command -v nft &>/dev/null; then
             nft add table inet filter 2>/dev/null || true
             nft flush table inet filter 2>/dev/null || true
@@ -1049,6 +1057,7 @@ PXYEOF
                     if [ -n "\$_ips" ]; then
                         for _ip in \$_ips; do
                             nft add rule inet filter output ip daddr "\$_ip" tcp dport "\$_port" accept
+                            pin_host "\$_ip" "\$_host"
                         done
                         echo "▶ Firewall: allowed → \$_host:\$_port (" \$_ips ")"
                     else
@@ -1065,6 +1074,7 @@ PXYEOF
                     _ips=\$(getent ahostsv4 "\$_socks_host" | awk '{print \$1}' | sort -u)
                     for _ip in \$_ips; do
                         nft add rule inet filter output ip daddr "\$_ip" tcp dport "\$_socks_port" accept
+                        pin_host "\$_ip" "\$_socks_host"
                     done
                     if [ -n "\$_ips" ]; then
                         echo "▶ Firewall: SOCKS5 allowed → \$_socks_host:\$_socks_port"
@@ -1074,7 +1084,16 @@ PXYEOF
                 fi
             fi
 
-            # Allow DNS if --allow-dns was specified
+            # Allow DNS if --allow-dns was specified. "internet" needs it: the server is often the router
+            if [ "\${SANDBOX_FIREWALL}" = "internet" ] && [ "\${SANDBOX_ALLOW_DNS:-auto}" != "auto" ]; then
+                for _r in \$(awk '/^nameserver/ {print \$2}' /etc/resolv.conf); do
+                    case "\$_r" in *:*) continue ;; esac
+                    nft add rule inet filter output ip daddr "\$_r" udp dport 53 accept
+                    nft add rule inet filter output ip daddr "\$_r" tcp dport 53 accept
+                done
+            elif [ "\${SANDBOX_FIREWALL}" = "internet" ]; then
+                SANDBOX_ALLOW_DNS=auto
+            fi
             if [ -n "\${SANDBOX_ALLOW_DNS:-}" ]; then
                 if [ "\${SANDBOX_ALLOW_DNS}" = "auto" ]; then
                     _resolvers=\$(awk '/^nameserver/ {print \$2}' /etc/resolv.conf)
@@ -1095,13 +1114,25 @@ PXYEOF
 
             # Refuse instead of silently dropping: blocked connections fail at once
             # ("Connection refused") instead of hanging until a client timeout
-            nft add rule inet filter output meta l4proto tcp reject with tcp reset
-            nft add rule inet filter output reject
-            nft chain inet filter output '{ policy drop; }'
-            trap - ERR
-            echo "▶ Firewall: everything else blocked"
+            if [ "\${SANDBOX_FIREWALL}" = "internet" ]; then
+                # private, shared (CGNAT), link-local (also the host), multicast, broadcast.
+                # All of IPv6: devices at home often have public IPv6 addresses
+                _local='{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }'
+                nft add rule inet filter output meta nfproto ipv6 meta l4proto tcp reject with tcp reset
+                nft add rule inet filter output meta nfproto ipv6 reject
+                nft add rule inet filter output ip daddr "\$_local" meta l4proto tcp reject with tcp reset
+                nft add rule inet filter output ip daddr "\$_local" reject
+                trap - ERR
+                echo "▶ Firewall: internet allowed, local network, host and IPv6 blocked"
+            else
+                nft add rule inet filter output meta l4proto tcp reject with tcp reset
+                nft add rule inet filter output reject
+                nft chain inet filter output '{ policy drop; }'
+                trap - ERR
+                echo "▶ Firewall: everything else blocked"
+            fi
         else
-            echo "⚠ nftables not available — firewall not configured"
+            echo "✗ nftables not available — container stopped" >&2; exit 1
         fi
     elif [ "\${SANDBOX_FIREWALL:-}" = "locked" ]; then
         if command -v nft &>/dev/null; then
@@ -1116,8 +1147,105 @@ PXYEOF
             trap - ERR
             echo "▶ Firewall: locked — loopback only"
         else
-            echo "⚠ nftables not available — firewall not configured"
+            echo "✗ nftables not available — container stopped" >&2; exit 1
         fi
+    elif [ -n "\${SANDBOX_FIREWALL:-}" ]; then
+        # a newer dev-sandbox asks for something this image does not know: never start open
+        echo "✗ Firewall: unknown mode '\${SANDBOX_FIREWALL}', run build — container stopped" >&2; exit 1
+    fi
+
+    # ── 5. Run startup hooks ──
+    if [ -f "\${ROOTCONF}/startup.sh" ]; then
+        ( set +e; source "\${ROOTCONF}/startup.sh" ) || \
+            echo "⚠ startup.sh exited non-zero — continuing"
+    fi
+    if [ -f "\${ROOTCONF}/startup.local.sh" ]; then
+        ( set +e; source "\${ROOTCONF}/startup.local.sh" ) || \
+            echo "⚠ startup.local.sh exited non-zero — continuing"
+    fi
+
+    # Install wrappers into PATH (symlinks → edits in the volume take effect live)
+    if [ -d "\${ROOTCONF}/wrappers" ]; then
+        for w in "\${ROOTCONF}/wrappers/"*; do
+            case "\$w" in *.bak|*.new) continue ;; esac
+            if [ -f "\$w" ]; then
+                chmod +x "\$w"
+                ln -sf "\$w" "/usr/local/bin/\$(basename "\$w")"
+            fi
+        done
+    fi
+
+    # ── 6. Dev dotfiles (from .local volume) ──
+    runuser -u "\${U}" -- mkdir -p "\${H}/.local/etc" || true
+${dotfiles_init_block}
+    # Shared .local: history of this profile only (after bashrc.local, which sets HISTFILE)
+    if [ -n "\${SANDBOX_LOCAL_SUFFIX:-}" ]; then
+        echo '[ "\$HISTFILE" != ~/.local/etc/.bash_history ] || HISTFILE="\$HISTFILE\$SANDBOX_LOCAL_SUFFIX"' >> "\${H}/.bashrc"
+    fi
+
+    # ── 7. SSH server ──
+    if [ "\${SANDBOX_SSHD:-}" = "true" ]; then
+        mkdir -p "\${ROOTCONF}/sshd"
+        if [ ! -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" ]; then
+            echo "▶ Generating SSH host keys ..."
+            ssh-keygen -t ed25519 -f "\${ROOTCONF}/sshd/ssh_host_ed25519_key" -N "" -q
+            ssh-keygen -t rsa -b 4096 -f "\${ROOTCONF}/sshd/ssh_host_rsa_key" -N "" -q
+        fi
+        cp "\${ROOTCONF}/sshd/ssh_host_"* /etc/ssh/ 2>/dev/null || true
+        chmod 600 /etc/ssh/ssh_host_*_key
+        chmod 644 /etc/ssh/ssh_host_*_key.pub
+
+        # Install SSH public key for passwordless auth
+        if [ -f "\${SANDBOX_SSH_KEY:-/dev/null}" ]; then
+            mkdir -p "\${H}/.ssh"
+            cp "\${SANDBOX_SSH_KEY}" "\${H}/.ssh/authorized_keys"
+            chmod 700 "\${H}/.ssh"
+            chmod 600 "\${H}/.ssh/authorized_keys"
+            chown -R "\${U}:\${U}" "\${H}/.ssh"
+            echo "▶ SSH key auth configured"
+        fi
+
+        # Enable TCP forwarding (required for VS Code Remote SSH)
+        mkdir -p /etc/ssh/sshd_config.d
+        echo "AllowTcpForwarding yes" > /etc/ssh/sshd_config.d/99-sandbox.conf
+
+        /usr/sbin/sshd -e
+        echo "▶ SSH server started"
+    fi
+
+    # ── 8. Privoxy (HTTP → SOCKS5 proxy) ──
+    if [ "\${SANDBOX_PRIVOXY:-}" = "true" ]; then
+        PRIVOXY_CONF="\${ROOTCONF}/privoxy"
+        mkdir -p "\${PRIVOXY_CONF}"
+
+        # Base config in the volume (yours to edit); the running config is put
+        # together in /run on every start: base + config.local + forward line
+        managed_write "\${PRIVOXY_CONF}/config" 0644 << 'PXYEOF'
+# Privoxy base config — edit freely; config.local is appended and the
+# SOCKS forward line (from --privoxy-socks) is added at start
+
+listen-address  127.0.0.1:8118
+toggle  1
+enable-remote-toggle  0
+enable-remote-http-toggle  0
+enable-edit-actions  0
+
+logdir /var/log/privoxy
+logfile privoxy.log
+debug  4096
+PXYEOF
+        SOCKS_DEST="\${SANDBOX_PRIVOXY_SOCKS:-host.containers.internal:1080}"
+        PRIVOXY_RUN=/run/sandbox-privoxy.conf
+        {
+            grep -v '^forward-socks5t' "\${PRIVOXY_CONF}/config"
+            [ -f "\${PRIVOXY_CONF}/config.local" ] && cat "\${PRIVOXY_CONF}/config.local"
+            echo "forward-socks5t / \${SOCKS_DEST} ."
+        } > "\${PRIVOXY_RUN}"
+
+        mkdir -p /var/log/privoxy
+        chown privoxy:privoxy /var/log/privoxy 2>/dev/null || true
+        privoxy --no-daemon "\${PRIVOXY_RUN}" &
+        echo "▶ Privoxy started (:8118 → SOCKS5 \${SOCKS_DEST})"
     fi
 
     # Environment file for all sessions of THIS container (direct, exec, SSH).
@@ -1136,6 +1264,9 @@ PXYEOF
         fi
         if [ -n "\${SANDBOX_PROFILE:-}" ]; then
             printf 'export SANDBOX_PROFILE=%q\n' "\${SANDBOX_PROFILE}"
+        fi
+        if [ -n "\${SANDBOX_LOCAL_SUFFIX:-}" ]; then
+            printf 'export SANDBOX_LOCAL_SUFFIX=%q\n' "\${SANDBOX_LOCAL_SUFFIX}"
         fi
         # Proxy vars only when set
         for _pvar in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY; do
@@ -1171,7 +1302,9 @@ PXYEOF
 [ -r /run/sandbox-env.sh ] && . /run/sandbox-env.sh
 unset SANDBOX_SUDO_HASH
 # "git config --global" → .local volume (~/.gitconfig would be lost on restart)
-[ -d "\${HOME}/.local/etc" ] && export GIT_CONFIG_GLOBAL="\${HOME}/.local/etc/gitconfig"
+[ -d "\${HOME}/.local/etc" ] && export GIT_CONFIG_GLOBAL="\${HOME}/.local/etc/gitconfig\${SANDBOX_LOCAL_SUFFIX:-}"
+# Shared .local: fish history in ~/.local/share/fish/<profile>_history
+[ -z "\${SANDBOX_LOCAL_SUFFIX:-}" ] || export fish_history="\${SANDBOX_PROFILE}"
 if [ -n "\${BASH_VERSION:-}" ] && [ -n "\${PS1:-}" ] && [ -n "\${SANDBOX_COLOR:-}" ]; then
     if [ "\${EUID:-1}" = 0 ]; then
         # root (sudo -i / sudo -s): bold red "root" and "#"
@@ -1204,80 +1337,68 @@ EEOF
 #  podman build: base image (shared) → profile image (agent-specific)
 # ═══════════════════════════════════════════════════════════════════════
 
-build_base() {
-    local force="${1:-}"
-
-    if [[ "$force" != "-f" ]] && pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null; then
-        ok "Base image exists (use build -f to rebuild)"
-        return 0
+build_image() {   # STEP IMAGE DIR FORCE [podman args...]
+    local label="[$1/2] $2" dir="$3" start=$SECONDS args=("${@:5}")
+    [[ "$4" != "-f" ]] || args+=(--no-cache)
+    echo ""
+    info "${label} — building from ${dir}/Dockerfile"
+    if ! pcmd build "${args[@]}" -t "$2" "$dir"; then
+        err "${label} failed, see the error above"
+        exit 1
     fi
-
-    scaffold_base
-
-    echo ""
-    info "Building base image ${BASE_IMAGE_NAME} ..."
-    info "  This includes: system packages, external tools, SSH, sudo"
-    info "  First build takes several minutes (~1.4 GB download)"
-    echo ""
-
-    local extra_args=()
-    if [[ "$force" == "-f" ]]; then
-        extra_args+=(--no-cache)
-    fi
-
-    pcmd build \
-        "${extra_args[@]}" \
-        --build-arg "HOST_UID=$(id -u)" \
-        --build-arg "HOST_GID=$(id -g)" \
-        -t "${BASE_IMAGE_NAME}" \
-        "${SANDBOX_BASE}/base"
-
-    echo ""
-    ok "Base image ${BASE_IMAGE_NAME} built successfully."
+    local t=$((SECONDS - start))
+    ok "${label} built: $(pcmd images --format '{{.Size}}' "$2" | head -n 1), $((t / 60)) min $((t % 60)) s"
 }
 
-build_profile() {
-    local profile="$1"
-    shift
-    local image_name
-    image_name=$(profile_image "$profile")
-    local phome
-    phome=$(profile_home "$profile")
-
-    if ! pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null; then
-        warn "Base image missing. Building ..."
-        build_base "${1:-}"
-    fi
-
-    scaffold_profile "$profile"
-
-    echo ""
-    info "Building profile '${profile}' → ${image_name} ..."
-    echo ""
-
-    local extra_args=()
-    if [[ "${1:-}" == "-f" ]]; then
-        extra_args+=(--no-cache)
-    fi
-
-    pcmd build \
-        "${extra_args[@]}" \
-        -t "${image_name}" \
-        "${phome}"
-
-    echo ""
-    ok "Profile '${profile}' built successfully."
-    ok "Run with: dev-sandbox -p ${profile}"
+# Version of a profile's image: IMAGE_VERSION, with "-N" if the profile has its own
+image_version() {
+    local own
+    own=$(get_profile_var "$1" IMAGE_VERSION)
+    echo "${IMAGE_VERSION}${own:+-$own}"
+}
+image_label() {   # IMAGE LABEL
+    pcmd image inspect --format "{{index .Config.Labels \"$2\"}}" "$1" 2>/dev/null || true
+}
+# The base version is a label of the base image, profile images inherit it (none = 1)
+base_is_current() {   # IMAGE
+    local v
+    v=$(image_label "$1" dev-sandbox.base-version)
+    [[ "${v:-1}" == "$BASE_IMAGE_VERSION" ]]
 }
 
 do_build() {
-    local profile="$1"
-    shift
-    local force="${1:-}"
+    local profile force="${2:-}"
+    profile=$(profile_image_owner "$1")
 
-    build_base "$force"
-    build_profile "$profile" "$force"
-    info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
+    if [[ "$force" != "-f" ]] && pcmd image exists "${BASE_IMAGE_NAME}" 2>/dev/null \
+        && base_is_current "$BASE_IMAGE_NAME"; then
+        ok "[1/2] ${BASE_IMAGE_NAME} exists (use build -f to rebuild)"
+    else
+        scaffold_base
+        info "First build takes several minutes (~1.4 GB download)"
+        build_image 1 "$BASE_IMAGE_NAME" "${SANDBOX_BASE}/base" "$force" \
+            --build-arg "HOST_UID=$(id -u)" --build-arg "HOST_GID=$(id -g)" \
+            --label "dev-sandbox.base-version=${BASE_IMAGE_VERSION}"
+    fi
+
+    scaffold_profile "$profile"
+    build_image 2 "$(profile_image "$profile")" "$(profile_home "$profile")" "$force" \
+        --label "dev-sandbox.image-version=$(image_version "$profile")" --label "dev-sandbox.version=${VERSION}"
+
+    # For --userns keep-id podman needs a copy of the image with other file owners. It is
+    # made when the first container is created: do that now, not at the first start.
+    info "Preparing the image for the first start ..."
+    local id
+    if id=$(pcmd create --userns keep-id "$(profile_image "$profile")" true); then
+        pcmd rm "$id" >/dev/null
+    fi
+
+    ok "Run with: dev-sandbox -p $1"
+    local agents=()
+    get_profile_array_ref "$profile" AGENTS agents
+    if [[ -n "${agents[*]}" ]] && pcmd volume exists "$(profile_vol_local "$1")" 2>/dev/null; then
+        info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
+    fi
 }
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1314,12 +1435,14 @@ do_run() {
     shift
     local -a HOOK_PODMAN_ARGS=()      # pre-run hooks append dynamic podman flags here
 
+    check_profile_settings "$profile"
+
     local image_name
     image_name=$(profile_image "$profile")
-    local vol_pip
-    vol_pip=$(profile_vol_pip "$profile")
-    local vol_root
-    vol_root=$(profile_vol_root "$profile")
+    local vol_local
+    vol_local=$(profile_vol_local "$profile")
+    local vol_rootconf
+    vol_rootconf=$(profile_vol_rootconf "$profile")
     local desc
     desc=$(get_profile_var "$profile" DESCRIPTION)
     local ssh_port
@@ -1334,9 +1457,37 @@ do_run() {
         check_prereqs            # only needed before a build; skipped when the image exists
         do_build "$profile"
     fi
+    local built
+    built=$(image_label "$image_name" dev-sandbox.image-version)
+    if [[ "$built" != "$(image_version "$profile")" ]]; then
+        warn "Image ${image_name} is outdated (version ${built:-none}, now $(image_version "$profile")) — run build"
+    elif ! base_is_current "$image_name"; then
+        warn "Image ${image_name} was built on an outdated base image — run build"
+    fi
 
     local project_dir
     project_dir="$(pwd)"
+
+    # The project directory is mounted read-write: refuse places that would
+    # expose the whole home directory, credentials or dev-sandbox's own configs
+    local real_dir real_home
+    real_dir="$(pwd -P)"
+    real_home="$(realpath "$HOME")"
+    if [[ "${real_home}/" == "${real_dir%/}/"* ]]; then
+        err "Refusing to run in ${real_dir}: it is (or contains) your home directory"
+        err "Change to a project directory first"
+        exit 1
+    fi
+    if [[ "${real_dir}/" == "${real_home}/."* ]]; then
+        err "Refusing to run in ${real_dir}: hidden directory in your home (credentials, configs)"
+        exit 1
+    fi
+    # The sandbox can write here; a symlink would make the host read any file
+    # and expose its content as the sandbox name
+    if [[ -L "${project_dir}/.dev-sandbox" || -L "${project_dir}/${SANDBOX_NAME_FILE}" ]]; then
+        err ".dev-sandbox and ${SANDBOX_NAME_FILE} must not be symbolic links"
+        exit 1
+    fi
 
     local mount_name
     if [[ -f "${project_dir}/${SANDBOX_NAME_FILE}" ]]; then
@@ -1361,13 +1512,10 @@ do_run() {
     get_profile_array_ref "$profile" VOLUMES extra_vols
     local vol_flags=()
     for vdir in "${extra_vols[@]}"; do
-        if [[ -n "$vdir" ]]; then
-            if [[ "$vdir" == /* || "$vdir" =~ \.\. ]]; then
-                err "Invalid volume path in profile: $vdir"
-                exit 1
-            fi
-            local vname="${profile}-sandbox-${vdir#.}"
-            vol_flags+=(-v "${vname}:/home/dev/${vdir}")
+        if [[ -n "$vdir" && "$vdir" != .local@* ]]; then      # .local is mounted below
+            local vname; vname=$(profile_vol "$profile" "$vdir")
+            [[ "$vdir" != *@* ]] || pcmd volume exists "$vname" || info "New shared volume: ${vname}"
+            vol_flags+=(-v "${vname}:/home/dev/${vdir%@*}")
         fi
     done
 
@@ -1406,28 +1554,21 @@ do_run() {
         runtime_label="container"
     fi
 
-    # Determine network mode early (needed for passt decision)
-
-    # Enable passt networking for krun when appropriate
-    # passt: proper network stack (nftables works) but SSH port mapping broken
-    # TSI: socket proxying (SSH port mapping works) but bypasses nftables
+    # krun network: passt (a real interface: the firewall works, many connections) unless --tsi
+    # (socket proxying, bypasses nftables)
     if [[ "$use_krun" == "true" ]] && [[ "$TSI_OVERRIDE" != "true" ]]; then
-        if [[ "$ssh_port" == "0" ]] || [[ -z "$ssh_port" ]]; then
-            # No SSH — always use passt (better networking)
-            krun_flags+=(--annotation "krun.use_passt=1")
-            runtime_label="krun microVM (passt)"
-        elif [[ "$effective_net" == "filtered" ]] || [[ "$effective_net" == "locked" ]]; then
-            # SSH + firewall — passt for firewall, SSH port mapping won't work
-            krun_flags+=(--annotation "krun.use_passt=1")
-            runtime_label="krun microVM (passt)"
-            warn "Firewall requires passt — SSH disabled for this session"
-            ssh_port=0
-            warn "Use --no-krun for both SSH and firewall, or connect via VS Code tunnel"
-        else
-            runtime_label="krun microVM (TSI)"
-        fi
+        krun_flags+=(--annotation "krun.use_passt=1")
+        runtime_label="krun microVM (passt)"
+        # passt itself opens the ports in the container's network, without the right to open those
+        # below 1024 (crun issue 2251): allow it from 22 on, for the SSH server
+        [[ "${ssh_port:-0}" == 0 ]] || krun_flags+=(--sysctl net.ipv4.ip_unprivileged_port_start=22)
     elif [[ "$use_krun" == "true" ]] && [[ "$TSI_OVERRIDE" == "true" ]]; then
         runtime_label="krun microVM (TSI, forced)"
+    fi
+    if [[ "$use_krun" == "true" ]]; then
+        local uses_passt=false
+        [[ "${krun_flags[*]}" == *krun.use_passt=1* ]] && uses_passt=true
+        check_krun_runtime "$effective_net" "$uses_passt"
     fi
 
     # Network and environment flags
@@ -1437,6 +1578,9 @@ do_run() {
     env_flags+=(-e "TERM=xterm-256color")
     env_flags+=(-e "COLORTERM=truecolor")
     env_flags+=(-e "SANDBOX_PROFILE=${profile}")
+
+    # Shared .local: own names for bash and fish history and git config
+    [[ "$vol_local" == "${profile}-sandbox-local" ]] || env_flags+=(-e "SANDBOX_LOCAL_SUFFIX=-${profile}")
 
     # Profile color for prompt
     local pcolor
@@ -1525,6 +1669,7 @@ do_run() {
         # Expand ~ in path
         ssh_key="${ssh_key/#\~/$HOME}"
         if [[ -n "$ssh_key" ]] && [[ -f "$ssh_key" ]]; then
+            ssh_key=$(realpath "$ssh_key")      # podman takes a relative path for a volume name
             if grep -q 'PRIVATE KEY' "$ssh_key" 2>/dev/null; then
                 err "SSH key ${ssh_key} is a PRIVATE key — use the .pub file"
                 exit 1
@@ -1539,6 +1684,8 @@ do_run() {
         elif [[ -n "$ssh_key" ]]; then
             warn "SSH key not found: ${ssh_key}"
         fi
+    elif [[ -n "$SSH_KEY_OVERRIDE" ]]; then
+        warn "--ssh-key has no effect: SSH is off (add --ssh-port)"
     fi
 
     # Privoxy
@@ -1569,14 +1716,21 @@ do_run() {
         env_flags+=(-e "https_proxy=http://127.0.0.1:8118")
         env_flags+=(-e "NO_PROXY=localhost,127.0.0.1")
         privoxy_label=":8118 → SOCKS5 ${forward_socks}"
+    elif [[ -n "$PRIVOXY_SOCKS_OVERRIDE" ]]; then
+        warn "--privoxy-socks has no effect: Privoxy is off (add --run-privoxy)"
     fi
 
-    # Network mode (effective_net already set above for passt decision)
+    # Network mode (effective_net already set above)
     local cap_flags=()
-    if [[ "$effective_net" == "filtered" ]]; then
+    if [[ "$effective_net" == "internet" && ! "${built%%-*}" =~ ^([3-9]|[1-9][0-9]+)$ ]]; then
+        err "The image is too old for --net internet: it would ignore it, and the local network would stay open"
+        err "Run build first (the same command with: build)"
+        exit 1
+    fi
+    if [[ "$effective_net" == "filtered" || "$effective_net" == "internet" ]]; then
         local allow_joined
         allow_joined=$(IFS=','; echo "${ALLOW_DESTINATIONS[*]}")
-        if [[ ${#ALLOW_DESTINATIONS[@]} -eq 0 && "$privoxy_enabled" != "true" && -z "$DNS_OVERRIDE" ]]; then
+        if [[ "$effective_net" == "filtered" && ${#ALLOW_DESTINATIONS[@]} -eq 0 && "$privoxy_enabled" != "true" && -z "$DNS_OVERRIDE" ]]; then
             warn "Network 'filtered' without --allow/--allow-dns/Privoxy — nothing is allowed (same as 'locked')"
         fi
         local _a _own=0
@@ -1584,13 +1738,16 @@ do_run() {
             [[ "$_a" =~ ^:?[0-9]+(-[0-9]+)?$ ]] && warn "--allow ${_a}: port only — any destination, host services (host.containers.internal) included"
             [[ "$_a" == "${forward_socks:-}" ]] || _own=$((_own + 1))   # the SOCKS hop itself is not "own"
         done
-        if [[ "$privoxy_enabled" == "true" && $_own -gt 0 ]]; then
+        if [[ "$privoxy_enabled" == "true" && "$effective_net" == "internet" ]]; then
+            warn "Privoxy is on: via 127.0.0.1:8118 the sandbox reaches whatever your SOCKS proxy reaches — also the local network"
+        elif [[ "$privoxy_enabled" == "true" && $_own -gt 0 ]]; then
             warn "Privoxy is on: via 127.0.0.1:8118 the sandbox reaches whatever your SOCKS proxy reaches — --allow does not limit that"
         fi
-        env_flags+=(-e "SANDBOX_FIREWALL=filtered")
+        env_flags+=(-e "SANDBOX_FIREWALL=${effective_net}")
         env_flags+=(-e "SANDBOX_ALLOW=${allow_joined}")
         cap_flags+=(--cap-add NET_ADMIN)
         net_label="filtered (${allow_joined})"
+        [[ "$effective_net" != "internet" ]] || net_label="internet, no local network${allow_joined:+ (except ${allow_joined})}"
 
         # DNS override
         if [[ -n "$DNS_OVERRIDE" ]]; then
@@ -1605,6 +1762,8 @@ do_run() {
         env_flags+=(-e "SANDBOX_FIREWALL=locked")
         cap_flags+=(--cap-add NET_ADMIN)
         net_label="locked"
+    elif [[ -n "$DNS_OVERRIDE" ]]; then
+        warn "--allow-dns has no effect: network is open (restrict it with --allow or NET_MODE=filtered)"
     fi
 
     info "Starting ${runtime_label} ..."
@@ -1616,7 +1775,7 @@ do_run() {
     else
         info "  RAM/CPU:  ${effective_ram} MiB / ${cpu_label} cores (limits)"
     fi
-    info "  Image:    ${image_name}"
+    info "  Image:    ${image_name}$(from_note "$profile")"
     info "  Network:  ${net_label}"
     info "  SSH:      ${ssh_label}"
     info "  Privoxy:  ${privoxy_label}"
@@ -1626,8 +1785,8 @@ do_run() {
     echo ""
     echo -e "  ${GREEN}Persisted on exit:${NC}"
     echo -e "    ✓ Project files in ${project_dir}"
-    echo -e "    ✓ Root config — SSH keys, rules (${vol_root})"
-    echo -e "    ✓ pip, dotfiles, history (${vol_pip})"
+    echo -e "    ✓ Root config — SSH keys, rules (${vol_rootconf})"
+    echo -e "    ✓ pip, dotfiles, history (${vol_local})"
     # Collect extra volume names for compact display
     local vol_names=""
     for vdir in "${extra_vols[@]}"; do
@@ -1647,31 +1806,27 @@ do_run() {
     echo -e "  ${GREEN}sudo:${NC} ${sudo_pass}   (also the SSH password for user dev)"
     echo ""
 
-    # Check if session is already active on this directory
-    if pcmd ps --format "{{.Names}}" 2>/dev/null | grep -q "^${container_name}$"; then
-        if [[ "$FORCE_RUN" == "true" ]]; then
-            warn "Killing active session: ${container_name}"
-            pcmd rm -f "${container_name}" 2>/dev/null || true
-        else
-            err "Session already active: ${container_name}"
-            err "Use --force to kill and restart, or dev-sandbox ls to see all sessions"
-            exit 1
-        fi
-    else
-        # Clean up a leftover container with the same name — only if it is
-        # really stopped (a failed "podman ps" must never kill a live session)
-        local old_state
-        old_state=$(pcmd container inspect --format '{{.State.Status}}' "${container_name}" 2>/dev/null || true)
-        case "$old_state" in
-            "") ;;                                            # none
-            exited|created|configured|stopped)
-                pcmd rm "${container_name}" >/dev/null 2>&1 || true ;;
-            *)
-                err "Container ${container_name} exists (state: ${old_state})"
+    # A container with this name: remove it if stopped, otherwise only with --force
+    local old_state old_dir
+    old_state=$(pcmd container inspect --format '{{.State.Status}}' "${container_name}" 2>/dev/null || true)
+    case "$old_state" in
+        "") ;;
+        exited|created|configured|stopped)
+            pcmd rm "${container_name}" >/dev/null 2>&1 || true ;;
+        *)
+            old_dir=$(sandbox_project_mount "$container_name" | cut -d'|' -f1)
+            if [[ -n "$old_dir" && ! "$old_dir" -ef "$project_dir" ]]; then
+                err "Session ${container_name} belongs to another project: ${old_dir}"
+                err "Close it, or change the name in ${SANDBOX_NAME_FILE}"
+                exit 1
+            elif [[ "$FORCE_RUN" != "true" ]]; then
+                err "Session already active: ${container_name} (${old_state})"
                 err "Use --force to kill and restart, or dev-sandbox ls to see all sessions"
-                exit 1 ;;
-        esac
-    fi
+                exit 1
+            fi
+            warn "Killing active session: ${container_name}"
+            pcmd rm -f "${container_name}" >/dev/null 2>&1 || true ;;
+    esac
 
     # Note if another container with same profile is running (shared volumes)
     local other_sessions
@@ -1682,7 +1837,7 @@ do_run() {
 
     # Check for port conflicts
     if [[ "$ssh_port" != "0" ]] && [[ -n "$ssh_port" ]]; then
-        if ss -tlnp 2>/dev/null | grep -q ":${ssh_port} "; then
+        if ss -tlnp 2>/dev/null | grep -c ":${ssh_port} " >/dev/null; then
             err "Port ${ssh_port} already in use"
             err "Another sandbox running? Check: dev-sandbox ls"
             exit 1
@@ -1730,8 +1885,8 @@ do_run() {
         --user root \
         --userns keep-id \
         -v "${project_dir}:${mount_point}" \
-        -v "${vol_pip}:/home/dev/.local" \
-        -v "${vol_root}:/etc/sandbox" \
+        -v "${vol_local}:/home/dev/.local" \
+        -v "${vol_rootconf}:/etc/sandbox" \
         "${vol_flags[@]}" \
         -w "${mount_point}" \
         "${env_flags[@]}" \
@@ -1741,7 +1896,11 @@ do_run() {
     || run_rc=$?
 
     echo ""
-    ok "Shell closed. Changes in ${project_dir} saved."
+    if [[ $run_rc -eq 125 || $run_rc -eq 126 ]]; then      # podman / OCI runtime error
+        err "Sandbox could not be started (exit status ${run_rc}), see the error above"
+    else
+        ok "Shell closed. Changes in ${project_dir} saved."
+    fi
     return "$run_rc"      # exit status of the shell / of "-- cmd"
 }
 
@@ -1786,7 +1945,7 @@ do_list() {
 
     if [[ "$found" == true ]]; then
         echo ""
-        echo "  Attach another shell: dev-sandbox exec -s <name>"
+        echo "  Attach another shell: dev-sandbox exec -s <name>   (krun: only with --ssh-port)"
     else
         echo "  No running sandboxes"
     fi
@@ -1813,6 +1972,9 @@ do_exec() {
                 session="$2"; shift 2 ;;
             --session=*) session="${1#*=}"; shift ;;
             --) shift; break ;;
+            -*) err "Unknown option for exec: $1"
+                err "Options go before the command: dev-sandbox -p <profile> exec [-s NAME] [cmd ...]"
+                exit 1 ;;
             *)  break ;;
         esac
     done
@@ -1831,7 +1993,7 @@ do_exec() {
     [[ -n "$found" ]] || while read -r name; do
         [[ -n "$name" ]] || continue
         IFS='|' read -r src dst <<< "$(sandbox_project_mount "$name")"
-        if [[ "$src" == "$project_dir" && -n "$dst" ]]; then
+        if [[ -n "$dst" && "$src" -ef "$project_dir" ]]; then
             found="$name"; workdir="$dst"; break
         fi
     done < <(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}' 2>/dev/null)
@@ -1851,7 +2013,8 @@ do_exec() {
         local ssh_addr
         ssh_addr=$(pcmd port "$found" 22/tcp 2>/dev/null | head -1 || true)
         if [[ -z "$ssh_addr" ]]; then
-            err "${found}: krun session without SSH port — cannot connect"
+            err "${found} was started without SSH, which krun needs for a second shell"
+            err "Now: run tmux in its first terminal. Next time: start it with --ssh-port 2222 or --no-krun"
             exit 1
         fi
         local remote="exec bash -l"
@@ -1859,7 +2022,8 @@ do_exec() {
             remote="exec$(printf ' %q' "$@")"
         fi
         [[ -n "$workdir" ]] && remote="cd $(printf '%q' "$workdir") && ${remote}"
-        ssh -t -p "${ssh_addr##*:}" -o StrictHostKeyChecking=accept-new \
+        # -a -x: never forward your SSH agent or X11 into the sandbox
+        ssh -a -x -t -p "${ssh_addr##*:}" -o StrictHostKeyChecking=accept-new \
             "dev@${ssh_addr%:*}" "$remote"
         return
     fi
@@ -1877,62 +2041,64 @@ do_exec() {
 #  INTERNAL — Clean
 # ═══════════════════════════════════════════════════════════════════════
 
-do_clean() {
-    local profile="$1"
-    local purge="${2:-}"
+remove_podman_object() {   # image|volume NAME (a missing one is fine)
+    local rc=0
+    pcmd "$1" exists "$2" || rc=$?
+    [[ $rc -ne 1 ]] || return 0
+    if [[ $rc -eq 0 ]] && pcmd "$1" rm "$2" >/dev/null; then
+        ok "Removed $1: $2"
+    else
+        err "NOT removed: $1 $2"
+        return 1
+    fi
+}
 
-    # Validate argument
-    if [[ -n "$purge" ]] && [[ "$purge" != "--purge" ]]; then
-        err "Unknown option for clean: $purge"
-        err "Usage: dev-sandbox clean [--purge]"
+do_clean() {   # PROFILE [--purge]
+    local profile="$1" purge="${2:-}" failed=false
+    local phome vols extra_vols=() v running
+    phome=$(profile_home "$profile")
+    vols=("$(profile_vol_rootconf "$profile")")
+    get_profile_array_ref "$profile" VOLUMES extra_vols
+    [[ "${extra_vols[*]}" == *.local@* ]] || vols+=("${profile}-sandbox-local")
+    for v in "${extra_vols[@]}"; do
+        [[ -z "$v" || "$v" == *@* ]] || vols+=("$(profile_vol "$profile" "$v")")   # @ = shared, kept
+    done
+
+    running=$(pcmd ps --filter "label=dev-sandbox-profile=${profile}" --format '{{.Names}}') \
+        || { err "Cannot list running sandboxes — nothing was removed"; exit 1; }
+    # sessions of profiles with FROM=<this one> use the image too
+    [[ -n "$running" || "$(profile_image_owner "$profile")" != "$profile" ]] \
+        || running=$(pcmd ps --filter "ancestor=$(profile_image "$profile")" --format '{{.Names}}' 2>/dev/null) || true
+    # and any session may use its volumes (.dir@<this one>)
+    [[ -n "$running" || "$purge" != "--purge" ]] \
+        || running=$(pcmd ps "${vols[@]/#/--filter=volume=}" --format '{{.Names}}' 2>/dev/null) || true
+    if [[ -n "$running" ]]; then
+        err "Profile '${profile}' is in use, close first: ${running//$'\n'/, }"
         exit 1
     fi
-    local image_name
-    image_name=$(profile_image "$profile")
-    local phome
-    phome=$(profile_home "$profile")
-    local vol_pip
-    vol_pip=$(profile_vol_pip "$profile")
-    local vol_root
-    vol_root=$(profile_vol_root "$profile")
 
     info "Cleaning profile '${profile}' ..."
-    pcmd rmi "${image_name}" 2>/dev/null && ok "Image ${image_name} removed" || true
-
-    if [[ -d "${phome}" ]]; then
-        rm -rf "${phome}"
-        ok "Removed: ${phome}/"
+    # own name, not profile_image: with FROM only an image from before FROM is removed
+    remove_podman_object image "${profile}-sandbox-image" || failed=true
+    if [[ -d "$phome" ]]; then
+        rm -rf "$phome" && ok "Removed: ${phome}/" || failed=true
     fi
 
     if [[ "$purge" == "--purge" ]]; then
-        info "Purging volumes ..."
-        # Core volumes
-        for v in "${vol_pip}" "${vol_root}"; do
-            pcmd volume rm "$v" 2>/dev/null && ok "Volume $v removed" || true
+        for v in "${vols[@]}"; do
+            remove_podman_object volume "$v" || failed=true
         done
-        # Extra profile volumes (with default fallback)
-        local extra_vols=()
-        get_profile_array_ref "$profile" VOLUMES extra_vols
-        for vdir in "${extra_vols[@]}"; do
-            if [[ -n "$vdir" ]]; then
-                local vname="${profile}-sandbox-${vdir#.}"
-                pcmd volume rm "$vname" 2>/dev/null && ok "Volume $vname removed" || true
-            fi
-        done
-        ok "Profile '${profile}' fully purged."
     else
-        echo ""
-        warn "Volumes not removed (contain data):"
-        warn "  podman volume rm ${vol_pip} ${vol_root}"
-        local extra_vols=()
-        get_profile_array_ref "$profile" VOLUMES extra_vols
-        for vdir in "${extra_vols[@]}"; do
-            if [[ -n "$vdir" ]]; then
-                warn "  podman volume rm ${profile}-sandbox-${vdir#.}"
-            fi
-        done
+        warn "Volumes not removed (contain data): ${vols[*]}"
         warn "Use: dev-sandbox -p ${profile} clean --purge"
     fi
+
+    [[ "${extra_vols[*]}" != *@* ]] || info "Shared volumes (@) are never removed here"
+    if [[ "$failed" == true ]]; then
+        err "Profile '${profile}' was NOT fully cleaned (see the errors above)"
+        exit 1
+    fi
+    ok "Profile '${profile}' cleaned."
 }
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1962,7 +2128,7 @@ do_profiles() {
 
         echo -e "  ${CYAN}${p}${NC}${marker}"
         echo -e "    ${desc}"
-        echo -e "    Image: ${img_status}"
+        echo -e "    Image: ${img_status}$(from_note "$p")"
         
         echo ""
     done
@@ -1994,6 +2160,7 @@ do_info() {
     echo ""
     info "Profile: ${profile}"
     echo "  ${desc}"
+    echo "  Image: $(profile_image "$profile")$(from_note "$profile")"
     echo ""
 
     echo "Runtime:"
@@ -2018,7 +2185,7 @@ do_info() {
     local vols=()
     get_profile_array_ref "$profile" VOLUMES vols
     for v in "${vols[@]}"; do
-        [[ -n "$v" ]] && echo "  ${v} → ${profile}-sandbox-${v#.}"
+        [[ -n "$v" ]] && echo "  ${v%@*} → $(profile_vol "$profile" "$v")"
     done
     echo ""
 
@@ -2054,11 +2221,11 @@ do_status() {
     local image_name
     image_name=$(profile_image "$profile")
     local phome
-    phome=$(profile_home "$profile")
-    local vol_pip
-    vol_pip=$(profile_vol_pip "$profile")
-    local vol_root
-    vol_root=$(profile_vol_root "$profile")
+    phome=$(profile_home "$(profile_image_owner "$profile")")
+    local vol_local
+    vol_local=$(profile_vol_local "$profile")
+    local vol_rootconf
+    vol_rootconf=$(profile_vol_rootconf "$profile")
     local desc
     desc=$(get_profile_var "$profile" DESCRIPTION)
 
@@ -2089,13 +2256,17 @@ do_status() {
     echo -n "  Profile: "
     if pcmd image exists "${image_name}" 2>/dev/null; then
         pcmd images "${image_name}" --format "{{.Repository}}:{{.Tag}}  {{.Size}}" 2>/dev/null | head -n 1
+        local built by
+        built=$(image_label "$image_name" dev-sandbox.image-version)
+        by=$(image_label "$image_name" dev-sandbox.version)
+        echo "           version ${built:-none} (now $(image_version "$profile")), built by dev-sandbox ${by:-before 1.2.0}"
     else
         echo "not built"
     fi
 
     echo ""
     echo "Volumes:"
-    for v in  "${vol_root}" "${vol_pip}"; do
+    for v in  "${vol_rootconf}" "${vol_local}"; do
         if pcmd volume exists "$v" 2>/dev/null; then
             echo "  ✓ $v"
         else
@@ -2105,10 +2276,10 @@ do_status() {
     local extra_vols=()
     get_profile_array_ref "$profile" VOLUMES extra_vols
     for vdir in "${extra_vols[@]}"; do
-        if [[ -n "$vdir" ]]; then
-            local vname="${profile}-sandbox-${vdir#.}"
+        if [[ -n "$vdir" && "$vdir" != .local@* ]]; then
+            local vname; vname=$(profile_vol "$profile" "$vdir")
             if pcmd volume exists "$vname" 2>/dev/null; then
-                echo "  ✓ $vname (~/${vdir})"
+                echo "  ✓ $vname (~/${vdir%@*})"
             else
                 echo "  ✗ $vname (missing)"
             fi
@@ -2144,6 +2315,7 @@ ${CYAN}dev-sandbox${NC} — Sandboxed AI Coding Agents with Podman & krun microV
 ${GREEN}Syntax:${NC}
   dev-sandbox [OPTIONS]
   dev-sandbox [OPTIONS] <command>
+  Options go before the command: dev-sandbox -p research build
 
 ${GREEN}Commands:${NC}
   (none)                  Start sandbox container/microVM (default)
@@ -2155,24 +2327,28 @@ ${GREEN}Commands:${NC}
                           -s/--session NAME from "ls", default: this directory's
   -- cmd ...              Start a new sandbox and run cmd instead of a shell
   status                  Show system status and image/volume health
-  clean [--purge]         Remove image (--purge: also delete all volumes)
+  clean [--purge]         Remove image and build files (--purge: also its volumes, not the shared ones)
   help                    Show this help message
   version                 Show version
 
 ${GREEN}Profile & Config:${NC}
   -p <profile>            Select profile (default: ${DEFAULT_PROFILE})
   --config PATH[,PATH...] Source config/profile scripts (repeatable; comma-separated list)
+                          Runs on the host: files inside the current project are refused
 
 ${GREEN}Runtime & Isolation:${NC}
   --krun                  Force krun microVM isolation (default)
   --no-krun               Use standard container (shares host kernel)
-  --tsi                   Force TSI networking (bypasses passt/firewall)
+  --tsi                   krun: TSI instead of passt networking, if passt does not work
+                          (no firewall). Ignored in a standard container
   --ram MiB               Memory limit (default: ${DEFAULT_RAM})
   --cpus N                CPU core limit (default: ${DEFAULT_CPUS:-all})
   --force                 Terminate existing session for directory and restart
 
 ${GREEN}Network Control:${NC}
   --net open              Unrestricted outbound access (default)
+  --net internet          Internet, but not the local network and the host
+                          (--allow host:port makes an exception; no IPv6)
   --net locked            Block all outbound traffic (loopback only)
   --allow host:port       Allow only specified egress destination (repeatable)
                           Names are resolved once at start (IPv4 only); if a
@@ -2215,13 +2391,13 @@ EOF
 # Pre-scan for --config (must load before profile validation)
 # Config file lookup: the name as given, then with .sh / .conf appended.
 # A bare name is searched in ~/.dev-sandbox/ (SANDBOX_BASE) only; a path
-# (./x, ../x, /abs/x) is used as given. So `--config run_ssh_proxy` finds
-# ~/.dev-sandbox/run_ssh_proxy.conf, and `--config ./local` finds ./local.sh.
+# (../x, /abs/x) is used as given. So `--config run_ssh_proxy` finds
+# ~/.dev-sandbox/run_ssh_proxy.conf, and `--config ../local` finds ../local.sh.
 _resolve_config() {
     local cfg="$1" base c bases=("${SANDBOX_BASE}/")
     # A bare name is looked up in ~/.dev-sandbox only — never in the current
     # directory, where a cloned (untrusted) repo could shadow it with code that
-    # runs on the host. Files elsewhere need an explicit path: ./x.sh or /path/x.sh
+    # runs on the host. Files elsewhere need an explicit path: ../x.sh or /path/x.sh
     [[ "$cfg" == */* ]] && bases=("")
     for base in "${bases[@]}"; do
         for c in "$cfg" "$cfg.sh" "$cfg.conf"; do
@@ -2234,6 +2410,17 @@ _resolve_config() {
     echo ""
 }
 
+# Config (or a link to it) in the current project: the sandbox could change it
+_config_in_project() {
+    local project base p
+    project="$(pwd -P)"
+    base="$(realpath -m "$SANDBOX_BASE")"
+    for p in "$(realpath "$1")" "$(realpath "$(dirname "$1")")/"; do
+        [[ "$p" != "${base}/"* && "$p" == "${project%/}/"* ]] && return 0
+    done
+    return 1
+}
+
 # Load one or more configs given as a comma-separated list (e.g.
 # "--config run_ssh_proxy,bg_color"). Each entry is resolved and sourced in order.
 _load_configs() {
@@ -2243,11 +2430,16 @@ _load_configs() {
         [[ -n "$cfg" ]] || continue
         resolved=$(_resolve_config "$cfg")
         if [[ -n "$resolved" ]]; then
+            if _config_in_project "$resolved"; then
+                err "Refusing config inside the current project: ${resolved}"
+                err "The sandbox can change it, but it runs on the host — move it to ${SANDBOX_BASE}/"
+                exit 1
+            fi
             echo "Load $(realpath "$resolved")"
             source "$resolved"
         else
             echo "✗ Config file not found: $cfg" >&2
-            echo "  Searched $cfg (and .sh/.conf) in ${SANDBOX_BASE} — for another place give a path (./$cfg)" >&2
+            echo "  Searched $cfg (and .sh/.conf) in ${SANDBOX_BASE} — for another place give a path (/path/$cfg)" >&2
             exit 1
         fi
     done
@@ -2305,6 +2497,17 @@ for (( _i=0; _i<${#_args[@]}; _i++ )); do
             _load_configs "$_cfg"
             ((_i++)) || true
             ;;
+        # After "--" or a command, --config belongs to that command: never source it
+        --) break ;;
+        # Skip option values (add new options with a value here too)
+        --net|--allow|--privoxy-socks|--ssh-port|--ssh-key|--ram|--cpus|--proxy|--env|-e|-p)
+            ((_i++)) || true
+            ;;
+        --allow-dns)
+            if [[ "${_args[$((_i+1))]:-}" =~ ^(auto|[0-9.]+)(:[0-9]+)?$ ]]; then ((_i++)) || true; fi
+            ;;
+        -*) ;;
+        *) break ;;
     esac
 done
 
@@ -2313,12 +2516,13 @@ if [[ ${#ALL_PROFILES[@]} -eq 0 ]]; then
     echo "✗ ALL_PROFILES is empty — define at least one profile" >&2
     exit 1
 fi
+check_profile_definitions
 DEFAULT_PROFILE="${ALL_PROFILES[0]}"
 PROFILE="${DEFAULT_PROFILE}"
 USE_KRUN=true
 KRUN_CLI_SET=""             # Set to "true" when --krun/--no-krun is used
 TSI_OVERRIDE=false          # --tsi (force TSI networking, skip passt)
-NET_MODE=""                 # open, locked, filtered (empty = profile default → open)
+NET_MODE=""                 # open, internet, locked, filtered (empty = profile default → open)
 ALLOW_DESTINATIONS=()       # --allow host:port (repeatable)
 PRIVOXY_SOCKS_OVERRIDE=""   # --privoxy-socks host:port
 SSH_PORT_OVERRIDE=""        # --ssh-port PORT
@@ -2368,10 +2572,10 @@ while [[ "${1:-}" == -* ]]; do
             val=""
             if val=$(parse_opt_value "$1"); then shift
             elif [[ -n "${2:-}" ]]; then val="$2"; shift 2
-            else err "Missing mode. Usage: --net open|locked"; exit 1; fi
+            else err "Missing mode. Usage: --net open|internet|locked"; exit 1; fi
             case "$val" in
-                open|locked) NET_MODE="$val" ;;
-                *) err "Unknown mode: $val (use: open, locked)"; exit 1 ;;
+                open|internet|locked) NET_MODE="$val" ;;
+                *) err "Unknown mode: $val (use: open, internet, locked)"; exit 1 ;;
             esac
             ;;
         --allow|--allow=*)
@@ -2495,6 +2699,22 @@ while [[ "${1:-}" == -* ]]; do
     esac
 done
 
+# --allow: host:port, :port or port (also a range or comma-separated list)
+IFS=',' read -ra _items <<< "$(IFS=','; echo "${ALLOW_DESTINATIONS[*]}")"
+for _d in "${_items[@]}"; do
+    if [[ "$_d" =~ ^([A-Za-z0-9_][A-Za-z0-9._-]*:|:)?([0-9]{1,5})(-([0-9]{1,5}))?$ ]]; then
+        _lo=$((10#${BASH_REMATCH[2]})); _hi=$((10#${BASH_REMATCH[4]:-$_lo}))
+        (( 1 <= _lo && _lo <= _hi && _hi <= 65535 )) && continue
+    fi
+    err "Invalid --allow '${_d}': use host:port, for example github.com:443 (no https://, no path, no *)"
+    exit 1
+done
+if [[ "$NET_MODE" == "open" ]] && [[ ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
+    err "--net open and --allow are mutually exclusive"
+    err "Use --allow alone: it blocks everything else"
+    exit 1
+fi
+
 # Expand --proxy shortcut (before auto-filter)
 if [[ -n "$PROXY_SHORTCUT" ]]; then
     ALLOW_DESTINATIONS+=("host.containers.internal:${PROXY_SHORTCUT}")
@@ -2533,7 +2753,9 @@ if [[ -z "$_effective_net" ]]; then
 fi
 _effective_net="${_effective_net:-open}"
 
-if [[ "$TSI_OVERRIDE" == "true" ]] && [[ "$_effective_net" == "locked" || "$_effective_net" == "filtered" || ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
+# --tsi is about krun: a standard container ignores it
+[[ "$(effective_krun "$PROFILE")" == "true" ]] || TSI_OVERRIDE=false
+if [[ "$TSI_OVERRIDE" == "true" ]] && [[ "$_effective_net" != "open" || ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
     err "--tsi and network restrictions are incompatible"
     err "TSI bypasses nftables — firewall rules have no effect"
     err "Remove --tsi or use --no-krun for working firewall"
@@ -2561,13 +2783,30 @@ if [[ "${RUN_CMD:-false}" == true ]]; then
     exit $?
 fi
 
+# "clean --purge -p agy" must not purge the default profile
+check_command_args() {   # COMMAND "ALLOWED ARGS" ARGS...
+    local cmd="$1" allowed=" $2 " arg
+    for arg in "${@:3}"; do
+        [[ "$allowed" == *" ${arg} "* ]] && continue
+        err "Unexpected argument for '${cmd}': '${arg}'"
+        err "Options go before the command: dev-sandbox -p <profile> ${cmd}"
+        exit 1
+    done
+}
+case "${1:-}" in
+    build)               check_command_args "$1" "-f" "${@:2}" ;;
+    clean)               check_command_args "$1" "--purge" "${@:2}" ;;
+    status|info|ls|list|profiles|help|version)
+                         check_command_args "$1" "" "${@:2}" ;;
+esac
+
 case "${1:-}" in
     build)
         shift
         check_prereqs
         do_build "$PROFILE" "${1:-}"
         ;;
-    clean)      shift; do_clean "$PROFILE" "${1:-}" ;;
+    clean)      shift; do_clean "$PROFILE" "$@" ;;
     status)     do_status "$PROFILE" ;;
     info)       check_prereqs; do_info "$PROFILE" ;;
     ls|list)    do_list ;;
@@ -2592,4 +2831,4 @@ case "${1:-}" in
         # No check_prereqs here: do_run runs it only when it must build.
         do_run "$PROFILE" "$@"
         ;;
-esac
+esac; exit $?   # same line: bash must not read on, the script may have been replaced meanwhile

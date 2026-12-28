@@ -27,7 +27,7 @@ TYPES="native-elf native-pe delphi dotnet python-frozen packed installer unknown
 die() { echo "re: $*" >&2; exit 1; }
 need_yq() {
     command -v "$YQ" >/dev/null || die "yq not found (mikefarah yq v4 is needed)"
-    "$YQ" --version 2>/dev/null | grep -q mikefarah || die "'$YQ' is not mikefarah yq v4 (the Fedora/Debian 'yq' package is a different tool)"
+    grep -q mikefarah <<< "$("$YQ" --version 2>/dev/null)" || die "'$YQ' is not mikefarah yq v4 (the Fedora/Debian 'yq' package is a different tool)"
 }
 need_cfg() {
     [[ -f "$CFG" ]] || die "no $CFG here. Run it in the project directory, or start with:  re init <binary>"

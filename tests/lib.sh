@@ -40,7 +40,12 @@ setup() {
     : > "$FAKE_LOG"
     # fake podman + the tools check_prereqs looks for (used only if a build is needed)
     ln -s "$TESTS_DIR/fake/podman" "$T/bin/podman"
-    printf '#!/bin/sh\necho "crun version 1.0\n+LIBKRUN"\n' > "$T/bin/crun"
+    # FAKE_CRUN: version, FAKE_CRUN_FEATURES: feature list
+    cat > "$T/bin/crun" << 'EOF'
+#!/bin/sh
+echo "crun version ${FAKE_CRUN:-1.27.1}"
+echo "${FAKE_CRUN_FEATURES:-+SECCOMP +LIBKRUN}"
+EOF
     printf '#!/bin/sh\necho "libkrun.so.1 (libc6,x86-64) => /usr/lib64/libkrun.so.1"\n' > "$T/bin/ldconfig"
     printf '#!/bin/sh\nexit 0\n' > "$T/bin/passt"
     chmod +x "$T/bin/"*
@@ -56,6 +61,26 @@ ds() {
 
 # podman_run_args — the arguments of the last "podman run" call (from FAKE_LOG)
 podman_run_args() { grep '^run ' "$FAKE_LOG" | tail -1; }
+
+# started "description" [args...] — dev-sandbox starts a container
+started() {
+    local desc="$1" out rc=0; shift
+    : > "$FAKE_LOG"
+    out=$(ds "$@") || rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$(podman_run_args)" ]; then pass "$desc"
+    else fail "$desc" "exit $rc: $(tail -1 <<< "$out")"; fi
+}
+# refused "description" "message" [args...] — dev-sandbox stops with an error that
+# contains the message; nothing is started, built or removed
+refused() {
+    local desc="$1" msg="$2" out rc=0; shift 2
+    : > "$FAKE_LOG"
+    out=$(ds "$@") || rc=$?
+    if [ "$rc" -eq 0 ]; then fail "$desc" "exit 0, expected an error"
+    elif grep -qE '^(run|build|rm|rmi|image rm|volume rm) ' "$FAKE_LOG"; then
+        fail "$desc" "podman was called: $(tail -1 "$FAKE_LOG")"
+    else contains "$desc" "$out" "$msg"; fi
+}
 
 # script_lib FILE — copy of dev-sandbox.sh without its main part, so its
 # functions (e.g. generate_entrypoint) can be sourced in a test

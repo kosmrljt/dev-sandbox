@@ -14,6 +14,7 @@ tests=("$@")
 
 failed=()
 for t in "${tests[@]}"; do
+    [ -f "$t" ] || { echo "No such test: ${t}" >&2; exit 1; }   # "-v" would start a shell
     echo "▶ ${t}"
     bash "$t" || failed+=("$t")
 done

@@ -1,5 +1,7 @@
 # dev-sandbox config: Development with USB, camera, Wayland desktop
 #
+# Superseded by work.example.sh, which has the same devices, serial ports and more tools.
+#
 # Usage:
 #   cp devhw.sh ~/.dev-sandbox/
 #   dev-sandbox --config devhw.sh
@@ -54,10 +56,10 @@ WORK_PODMAN_ARGS=(
 
     # Video camera access (if any)
     "${VIDEO_DEVICES[@]}"
-
-    # GPU access
-    --device /dev/dri
 )
+
+# GPU access (if any)
+[[ ! -e /dev/dri ]] || WORK_PODMAN_ARGS+=(--device /dev/dri)
 
 # Wayland desktop sharing (only if Wayland session is active)
 if [[ -n "${WAYLAND_DISPLAY:-}" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then

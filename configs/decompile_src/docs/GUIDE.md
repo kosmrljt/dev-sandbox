@@ -241,8 +241,9 @@ open it again.
 /mcp "failed": Ghidra not open, plugin not enabled, or no program loaded.
 Port 8089 (Edit > Tool Options > GhidraMCP HTTP Server, and .mcp.json).
 
-Desktop tools: ghidraRun, cutter, imhex, jadx-gui, geany; terminal: r2,
-rabin2, objdump, readelf, binwalk, exiftool.
+Desktop tools: ghidraRun, geany; terminal: r2, rabin2, objdump, readelf,
+binwalk, exiftool. Only if selected with RE_PARTS in decompile.sh: cutter,
+imhex, jadx-gui (jadx), OpenCV, ffmpeg and tesseract (cv).
 
 
 7  Delphi, Linux

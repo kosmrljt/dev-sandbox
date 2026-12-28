@@ -155,26 +155,15 @@ ssh -p 2228 dev@localhost
 
 ### VS Code Remote SSH
 
-VS Code Remote SSH requires `--no-krun` and an SSH config entry for passwordless connection.
+Works in krun and in a standard container, but not with `--tsi`. The first connection installs the VS Code server in
+the sandbox, again at every new start.
 
-**1. Add SSH config on host** (`~/.ssh/config`):
-
-```
-Host sandbox
-    HostName localhost
-    Port 2228
-    User dev
-    IdentityFile ~/.ssh/id_ed25519
-    StrictHostKeyChecking no
-    UserKnownHostsFile /dev/null
-```
-
-`StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null` prevent host key warnings (keys regenerate between rebuilds).
+**1. Add SSH config on host:** see [SSH and VS Code](CONFIGURATION.md#ssh-and-vs-code).
 
 **2. Start sandbox:**
 
 ```bash
-dev-sandbox --no-krun --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub
+dev-sandbox --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub      # more memory: --ram 8192
 ```
 
 **3. Connect in VS Code:**
@@ -195,6 +184,17 @@ dev-sandbox
 
 # Inside container
 curl -s https://api.github.com | head -5      # works
+```
+
+### Internet — but not the local network
+
+```bash
+dev-sandbox --net internet
+
+# Inside container
+curl -sI https://example.com | head -1         # works
+curl -m 5 http://192.168.1.1                   # your router: Connection refused
+curl -m 5 http://host.containers.internal:8000 # your computer: Connection refused
 ```
 
 ### Locked — no outbound traffic
@@ -411,22 +411,15 @@ uname -r                        # Same as host kernel
 
 ### krun + passt (automatic)
 
-passt networking is enabled automatically when:
-- SSH is **off** (no port mapping needed)
-- Firewall is active (`--allow` or `--net locked`)
+krun always uses passt networking, also with SSH and with the firewall:
 
 ```bash
-# SSH off → passt
-dev-sandbox --ssh-port 0
+dev-sandbox
 # ▶ Starting krun microVM (passt)
 
-# SSH on, open net → TSI (no passt)
-dev-sandbox --ssh-port 2228
-# ▶ Starting krun microVM
-
-# SSH on + firewall → passt + warning
 dev-sandbox --ssh-port 2228 --net locked
-# ⚠ Firewall requires passt — SSH disabled for this session
+# ▶ Starting krun microVM (passt)
+# from another terminal: ssh -p 2228 dev@localhost works, curl in the sandbox is refused
 ```
 
 ## 11. Active Session Detection
@@ -437,7 +430,7 @@ cd ~/my-project && dev-sandbox
 
 # Terminal 2: Try to start another on the same directory
 cd ~/my-project && dev-sandbox
-# ✗ Session already active: claude-my-project-5a6f3f
+# ✗ Session already active: claude-my-project-5a6f3f (running)
 # ✗ Use --force to kill and restart, or dev-sandbox ls to see all sessions
 
 # Force restart
@@ -510,21 +503,29 @@ Colors reset automatically when you exit — your host prompt returns to normal.
 
 ```bash
 dev-sandbox clean
-# ✓ Image claude-sandbox-image removed
-# ⚠ Volumes not removed (contain data):
-#   podman volume rm claude-sandbox-local claude-sandbox-rootconf
-#   ...
+# ▶ Cleaning profile 'claude' ...
+# ✓ Removed image: claude-sandbox-image
+# ✓ Removed: /home/you/.dev-sandbox/claude/
+# ⚠ Volumes not removed (contain data): claude-sandbox-local claude-sandbox-rootconf ...
+# ⚠ Use: dev-sandbox -p claude clean --purge
+# ✓ Profile 'claude' cleaned.
 ```
+
+Nothing is removed while a session of the profile is running. For another profile
+put `-p` first: `dev-sandbox -p agy clean`.
 
 ### Full purge (remove everything)
 
 ```bash
 dev-sandbox clean --purge
-# ✓ Image claude-sandbox-image removed
-# ✓ Volume claude-sandbox-local removed
-# ✓ Volume claude-sandbox-rootconf removed
-# ✓ Volume claude-sandbox-claude removed
-# ✓ Volume claude-sandbox-cache removed
+# ▶ Cleaning profile 'claude' ...
+# ✓ Removed image: claude-sandbox-image
+# ✓ Removed: /home/you/.dev-sandbox/claude/
+# ✓ Removed volume: claude-sandbox-local
+# ✓ Removed volume: claude-sandbox-rootconf
+# ✓ Removed volume: claude-sandbox-claude
+# ✓ Removed volume: claude-sandbox-cache
+# ✓ Profile 'claude' cleaned.
 ```
 
 ### Manual cleanup with podman
@@ -608,7 +609,7 @@ dev-sandbox --version
 
 ## 22. TSI Override
 
-Force TSI networking even when passt would normally be selected:
+Use TSI networking instead of passt:
 
 ```bash
 dev-sandbox --tsi --ssh-port 0
@@ -764,8 +765,7 @@ podman unshare bash
 ### Rebuild scenarios
 
 ```bash
-# Changed base packages → full rebuild
-rm -rf ~/.dev-sandbox
+# Changed base packages → full rebuild (never delete ~/.dev-sandbox: your configs are there)
 dev-sandbox build -f
 
 # Changed profile packages/agents → profile rebuild
@@ -802,18 +802,13 @@ dev-sandbox --force              # kill and restart
 
 ### SSH "Connection reset by peer"
 
-Check if krun + passt is active. SSH port mapping doesn't work with passt.
-Use `--no-krun` or `--ssh-port 0`:
-
-```bash
-dev-sandbox --no-krun --ssh-port 2228    # SSH works
-```
+With krun, passt could not open port 22 of the sandbox. dev-sandbox allows it since 2026-12-28; with an
+older script use `--no-krun`.
 
 ### Firewall rules have no effect
 
-krun's TSI networking bypasses nftables. Either:
-- Use `--no-krun` for working firewall
-- Or use `--allow` which automatically enables passt
+krun's TSI networking bypasses nftables. Start without `--tsi`, and check that crun is 1.27.1 or newer: an older one
+ignores passt.
 
 ### "tty: ttyname error"
 

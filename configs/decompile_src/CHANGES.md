@@ -262,3 +262,15 @@ Since 2026-11-30 these statements in sections 1-5 no longer hold:
 - Pinned versions: unchanged (see section 6).
 - Untested with real Ghidra: the new export fields (`cstring?`, `asm.json`) on a
   large binary. (Page checking with Chromium: done, see 2026-11-16.)
+
+### 2026-12-25: selectable parts, pinned versions
+- `RE_PARTS` in `decompile.sh` selects what is installed besides Ghidra. OpenCV,
+  SciPy, ffmpeg, tesseract (`cv`), `jadx`, `cutter` and `imhex` are now optional
+  and off.
+- Versions are pinned in `setup/versions.env`, downloads are checked with SHA-256.
+  `RE_VERSIONS=latest` installs the newest; `/opt/versions.env` in the image lists
+  what was installed.
+- `setup-root.sh` and `vendor/` moved to `setup/`. Every part is its own build step:
+  a changed script or document no longer installs the tools again.
+- Fixed: `ilspycmd` could only be run by root. Only the .NET runtime stays in the image.
+- A part that cannot be installed now stops the build instead of only warning.
