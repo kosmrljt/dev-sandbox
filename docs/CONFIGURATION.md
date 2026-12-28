@@ -503,7 +503,7 @@ DEV_SANDBOX_STORAGE="/mnt/disk2/podman" dev-sandbox
 
 | Name | Default | |
 |---|---|---|
-| `NET_MODE` | `open` | `open`, `locked`, or `filtered` = only what `--allow` and the proxy open. `--allow` itself is only an option, not a setting |
+| `NET_MODE` | `open` | `open`, `internet` = not the local network, `locked`, or `filtered` = only what `--allow` and the proxy open. `--allow` itself is only an option, not a setting |
 | `RUN_PRIVOXY` | `false` | HTTP proxy in the sandbox on port 8118, passes everything to the SOCKS proxy |
 | `PRIVOXY_SOCKS` | `host.containers.internal:1080` | Address of the SOCKS proxy |
 | `SSH_PORT` | `0` | SSH server on this port of your host, `127.0.0.1` only; `0` = off |
@@ -616,7 +616,7 @@ dev-sandbox help                      Full help
                         (no firewall); ignored in a standard container
 --ram MiB | --cpus N    Resource limits
 --force                 Kill an existing session for this directory and restart
---net open | locked     Network mode
+--net open | internet | locked   Network mode (internet: no local network)
 --allow host:port       Allow one egress destination (repeatable → filtered)
 --allow-dns [IP[:p]]    With the firewall: also allow DNS, to this server or, without
                         a value, the usual one (a host name: --allow-dns=NAME)

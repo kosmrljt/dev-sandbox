@@ -101,6 +101,7 @@ devices, or a desktop. The options `--krun` and `--no-krun` change it for one se
 | Option | The sandbox can reach |
 |---|---|
 | `--net open` (default) | everything |
+| `--net internet` | the internet, but not your local network and your computer |
 | `--net locked` | nothing, only itself |
 | `--allow [host:]port` | only what you list; can be repeated |
 | `--proxy PORT` | only through a SOCKS proxy on your host |
@@ -111,6 +112,15 @@ devices, or a desktop. The options `--krun` and `--no-krun` change it for one se
 --allow 8000                            port 8000 on any address, also on your host
 --allow :8000                           the same
 ```
+
+**`--net internet`** is for everyday work: an agent can download packages, but cannot reach the router, a NAS, a printer
+or services on your computer. With it, `--allow` makes an exception:
+
+```bash
+dev-sandbox --net internet --allow host.containers.internal:11434     # also Ollama on your computer
+```
+
+`--allow` alone always means "only this", also if the profile has `NET_MODE="internet"`.
 
 **Blocked means refused at once**, not a long wait: `Connection refused`, or `Could not resolve host`
 for a name you did not allow.
@@ -124,9 +134,13 @@ Details of the firewall (nftables, inside the sandbox):
 
 - **Names** are resolved once at start, to all their IPv4 addresses, and written to `/etc/hosts`. If a
   service changes its addresses during a long session, restart the sandbox.
-- **IPv6** is blocked, except for a port allowed without a host (`--allow 8000`).
-- **DNS** is blocked too, except for the allowed names. `--allow-dns` opens it.
-- **Privoxy is not limited by `--allow`.** If you use both, the sandbox also reaches everything that
+- **IPv6** is blocked, except for a port allowed without a host (`--allow 8000`). With `--net internet` too, because
+  devices at home often have public IPv6 addresses.
+- **DNS** is blocked too, except for the allowed names. `--allow-dns` opens it. With `--net internet` it is open to your
+  usual DNS server, port 53 only.
+- **Local network** means the private ranges `10/8`, `172.16/12`, `192.168/16`, `100.64/10` (also Tailscale), link-local
+  and multicast. A company network with public addresses is not recognized.
+- **Privoxy is not limited by `--allow` or `--net internet`.** If you use both, the sandbox also reaches everything that
   your SOCKS proxy reaches. A warning is printed.
 - **The firewall is active before** your startup scripts and SSH start. A script that downloads something needs its
   destination allowed.

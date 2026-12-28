@@ -124,7 +124,7 @@ krun VM escape          → your user (same result, harder to execute)
 
 | Scenario | Setup |
 |---|---|
-| Daily work with trusted agent | Default profile, open internet |
+| Daily work with trusted agent | Default profile; `--net internet` keeps it out of your local network |
 | Testing unknown agent | krun, SSH off, `--proxy 1080` |
 | Running untrusted packages | `--net locked` |
 | Maximum control | `--proxy 1080`, review project after session |

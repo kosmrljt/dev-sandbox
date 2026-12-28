@@ -89,7 +89,7 @@ SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
 VERSION="1.2.0"                         # dev-sandbox version
-IMAGE_VERSION=2                         # increase when a change needs new images (entrypoint, Dockerfile)
+IMAGE_VERSION=3                         # increase when a change needs new images (entrypoint, Dockerfile)
 BASE_IMAGE_VERSION=1                    # increase after changing BASE_OS, BASE_DNF_PACKAGES, BASE_EXTERNAL_TOOLS
 
 # Base OS
@@ -167,7 +167,7 @@ BASE_EXTERNAL_TOOLS=(
 # ═══════════════════════════════════════════════════════════════════════
 
 DEFAULT_USE_KRUN=true                   # krun microVM (false = standard container)
-DEFAULT_NET_MODE="open"                 # open, locked, filtered
+DEFAULT_NET_MODE="open"                 # open, internet (no local network), filtered, locked
 DEFAULT_SSH_PORT=0                      # 0 = no SSH server
 DEFAULT_SSH_KEY=""                      # Path to public key
 DEFAULT_RUN_PRIVOXY=false               # Privoxy HTTP proxy
@@ -633,8 +633,8 @@ check_profile_settings() {
     local var val
     for var in NET_MODE USE_KRUN RUN_PRIVOXY; do
         val=$(get_profile_var "$1" "$var")
-        [[ "${var}=${val}" =~ ^(NET_MODE=(open|filtered|locked)?|(USE_KRUN|RUN_PRIVOXY)=(true|false)?)$ ]] && continue
-        err "Invalid ${var} '${val}' in profile '$1' (NET_MODE: open, filtered, locked; others: true, false)"
+        [[ "${var}=${val}" =~ ^(NET_MODE=(open|internet|filtered|locked)?|(USE_KRUN|RUN_PRIVOXY)=(true|false)?)$ ]] && continue
+        err "Invalid ${var} '${val}' in profile '$1' (NET_MODE: open, internet, filtered, locked; others: true, false)"
         exit 1
     done
 }
@@ -1015,7 +1015,8 @@ ${agent_wrapper_block}
     pin_host() {   # IP NAME
         [ "\$1" = "\$2" ] || grep -qxF "\$1 \$2" /etc/hosts || echo "\$1 \$2" >> /etc/hosts
     }
-    if [ "\${SANDBOX_FIREWALL:-}" = "filtered" ]; then
+    # filtered: only the allowed destinations. internet: everything except the local network
+    if [ "\${SANDBOX_FIREWALL:-}" = "filtered" ] || [ "\${SANDBOX_FIREWALL:-}" = "internet" ]; then
         if command -v nft &>/dev/null; then
             nft add table inet filter 2>/dev/null || true
             nft flush table inet filter 2>/dev/null || true
@@ -1081,7 +1082,16 @@ ${agent_wrapper_block}
                 fi
             fi
 
-            # Allow DNS if --allow-dns was specified
+            # Allow DNS if --allow-dns was specified. "internet" needs it: the server is often the router
+            if [ "\${SANDBOX_FIREWALL}" = "internet" ] && [ "\${SANDBOX_ALLOW_DNS:-auto}" != "auto" ]; then
+                for _r in \$(awk '/^nameserver/ {print \$2}' /etc/resolv.conf); do
+                    case "\$_r" in *:*) continue ;; esac
+                    nft add rule inet filter output ip daddr "\$_r" udp dport 53 accept
+                    nft add rule inet filter output ip daddr "\$_r" tcp dport 53 accept
+                done
+            elif [ "\${SANDBOX_FIREWALL}" = "internet" ]; then
+                SANDBOX_ALLOW_DNS=auto
+            fi
             if [ -n "\${SANDBOX_ALLOW_DNS:-}" ]; then
                 if [ "\${SANDBOX_ALLOW_DNS}" = "auto" ]; then
                     _resolvers=\$(awk '/^nameserver/ {print \$2}' /etc/resolv.conf)
@@ -1102,11 +1112,23 @@ ${agent_wrapper_block}
 
             # Refuse instead of silently dropping: blocked connections fail at once
             # ("Connection refused") instead of hanging until a client timeout
-            nft add rule inet filter output meta l4proto tcp reject with tcp reset
-            nft add rule inet filter output reject
-            nft chain inet filter output '{ policy drop; }'
-            trap - ERR
-            echo "▶ Firewall: everything else blocked"
+            if [ "\${SANDBOX_FIREWALL}" = "internet" ]; then
+                # private, shared (CGNAT), link-local (also the host), multicast, broadcast.
+                # All of IPv6: devices at home often have public IPv6 addresses
+                _local='{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }'
+                nft add rule inet filter output meta nfproto ipv6 meta l4proto tcp reject with tcp reset
+                nft add rule inet filter output meta nfproto ipv6 reject
+                nft add rule inet filter output ip daddr "\$_local" meta l4proto tcp reject with tcp reset
+                nft add rule inet filter output ip daddr "\$_local" reject
+                trap - ERR
+                echo "▶ Firewall: internet allowed, local network, host and IPv6 blocked"
+            else
+                nft add rule inet filter output meta l4proto tcp reject with tcp reset
+                nft add rule inet filter output reject
+                nft chain inet filter output '{ policy drop; }'
+                trap - ERR
+                echo "▶ Firewall: everything else blocked"
+            fi
         else
             echo "✗ nftables not available — container stopped" >&2; exit 1
         fi
@@ -1125,6 +1147,9 @@ ${agent_wrapper_block}
         else
             echo "✗ nftables not available — container stopped" >&2; exit 1
         fi
+    elif [ -n "\${SANDBOX_FIREWALL:-}" ]; then
+        # a newer dev-sandbox asks for something this image does not know: never start open
+        echo "✗ Firewall: unknown mode '\${SANDBOX_FIREWALL}', run build — container stopped" >&2; exit 1
     fi
 
     # ── 5. Run startup hooks ──
@@ -1695,10 +1720,15 @@ do_run() {
 
     # Network mode (effective_net already set above)
     local cap_flags=()
-    if [[ "$effective_net" == "filtered" ]]; then
+    if [[ "$effective_net" == "internet" && ! "${built%%-*}" =~ ^([3-9]|[1-9][0-9]+)$ ]]; then
+        err "The image is too old for --net internet: it would ignore it, and the local network would stay open"
+        err "Run build first (the same command with: build)"
+        exit 1
+    fi
+    if [[ "$effective_net" == "filtered" || "$effective_net" == "internet" ]]; then
         local allow_joined
         allow_joined=$(IFS=','; echo "${ALLOW_DESTINATIONS[*]}")
-        if [[ ${#ALLOW_DESTINATIONS[@]} -eq 0 && "$privoxy_enabled" != "true" && -z "$DNS_OVERRIDE" ]]; then
+        if [[ "$effective_net" == "filtered" && ${#ALLOW_DESTINATIONS[@]} -eq 0 && "$privoxy_enabled" != "true" && -z "$DNS_OVERRIDE" ]]; then
             warn "Network 'filtered' without --allow/--allow-dns/Privoxy — nothing is allowed (same as 'locked')"
         fi
         local _a _own=0
@@ -1706,13 +1736,16 @@ do_run() {
             [[ "$_a" =~ ^:?[0-9]+(-[0-9]+)?$ ]] && warn "--allow ${_a}: port only — any destination, host services (host.containers.internal) included"
             [[ "$_a" == "${forward_socks:-}" ]] || _own=$((_own + 1))   # the SOCKS hop itself is not "own"
         done
-        if [[ "$privoxy_enabled" == "true" && $_own -gt 0 ]]; then
+        if [[ "$privoxy_enabled" == "true" && "$effective_net" == "internet" ]]; then
+            warn "Privoxy is on: via 127.0.0.1:8118 the sandbox reaches whatever your SOCKS proxy reaches — also the local network"
+        elif [[ "$privoxy_enabled" == "true" && $_own -gt 0 ]]; then
             warn "Privoxy is on: via 127.0.0.1:8118 the sandbox reaches whatever your SOCKS proxy reaches — --allow does not limit that"
         fi
-        env_flags+=(-e "SANDBOX_FIREWALL=filtered")
+        env_flags+=(-e "SANDBOX_FIREWALL=${effective_net}")
         env_flags+=(-e "SANDBOX_ALLOW=${allow_joined}")
         cap_flags+=(--cap-add NET_ADMIN)
         net_label="filtered (${allow_joined})"
+        [[ "$effective_net" != "internet" ]] || net_label="internet, no local network${allow_joined:+ (except ${allow_joined})}"
 
         # DNS override
         if [[ -n "$DNS_OVERRIDE" ]]; then
@@ -2312,6 +2345,8 @@ ${GREEN}Runtime & Isolation:${NC}
 
 ${GREEN}Network Control:${NC}
   --net open              Unrestricted outbound access (default)
+  --net internet          Internet, but not the local network and the host
+                          (--allow host:port makes an exception; no IPv6)
   --net locked            Block all outbound traffic (loopback only)
   --allow host:port       Allow only specified egress destination (repeatable)
                           Names are resolved once at start (IPv4 only); if a
@@ -2485,7 +2520,7 @@ PROFILE="${DEFAULT_PROFILE}"
 USE_KRUN=true
 KRUN_CLI_SET=""             # Set to "true" when --krun/--no-krun is used
 TSI_OVERRIDE=false          # --tsi (force TSI networking, skip passt)
-NET_MODE=""                 # open, locked, filtered (empty = profile default → open)
+NET_MODE=""                 # open, internet, locked, filtered (empty = profile default → open)
 ALLOW_DESTINATIONS=()       # --allow host:port (repeatable)
 PRIVOXY_SOCKS_OVERRIDE=""   # --privoxy-socks host:port
 SSH_PORT_OVERRIDE=""        # --ssh-port PORT
@@ -2535,10 +2570,10 @@ while [[ "${1:-}" == -* ]]; do
             val=""
             if val=$(parse_opt_value "$1"); then shift
             elif [[ -n "${2:-}" ]]; then val="$2"; shift 2
-            else err "Missing mode. Usage: --net open|locked"; exit 1; fi
+            else err "Missing mode. Usage: --net open|internet|locked"; exit 1; fi
             case "$val" in
-                open|locked) NET_MODE="$val" ;;
-                *) err "Unknown mode: $val (use: open, locked)"; exit 1 ;;
+                open|internet|locked) NET_MODE="$val" ;;
+                *) err "Unknown mode: $val (use: open, internet, locked)"; exit 1 ;;
             esac
             ;;
         --allow|--allow=*)
@@ -2718,7 +2753,7 @@ _effective_net="${_effective_net:-open}"
 
 # --tsi is about krun: a standard container ignores it
 [[ "$(effective_krun "$PROFILE")" == "true" ]] || TSI_OVERRIDE=false
-if [[ "$TSI_OVERRIDE" == "true" ]] && [[ "$_effective_net" == "locked" || "$_effective_net" == "filtered" || ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
+if [[ "$TSI_OVERRIDE" == "true" ]] && [[ "$_effective_net" != "open" || ${#ALLOW_DESTINATIONS[@]} -gt 0 ]]; then
     err "--tsi and network restrictions are incompatible"
     err "TSI bypasses nftables — firewall rules have no effect"
     err "Remove --tsi or use --no-krun for working firewall"

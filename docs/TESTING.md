@@ -186,6 +186,17 @@ dev-sandbox
 curl -s https://api.github.com | head -5      # works
 ```
 
+### Internet — but not the local network
+
+```bash
+dev-sandbox --net internet
+
+# Inside container
+curl -sI https://example.com | head -1         # works
+curl -m 5 http://192.168.1.1                   # your router: Connection refused
+curl -m 5 http://host.containers.internal:8000 # your computer: Connection refused
+```
+
 ### Locked — no outbound traffic
 
 ```bash

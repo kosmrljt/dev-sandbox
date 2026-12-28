@@ -59,7 +59,8 @@ dev-sandbox -p research     # empty, for an agent you do not trust yet
 ## Common options
 
 ```bash
-dev-sandbox --net locked                    # no network (it is open by default)
+dev-sandbox --net internet                  # not your local network (default: everything is open)
+dev-sandbox --net locked                    # no network
 dev-sandbox --allow example.com:443         # only this destination
 dev-sandbox --proxy 1080                    # everything through a SOCKS proxy on the host
 dev-sandbox --env ANTHROPIC_API_KEY         # pass a variable from the host

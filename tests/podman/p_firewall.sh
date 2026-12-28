@@ -48,6 +48,17 @@ out=$(inside --allow ":$P2" <<< 'bash try.sh')
 contains "server 1 refused"                       "$out" "server1=blocked(7)"
 contains "server 2 reachable"                     "$out" "server2=hello"
 
+step "--net internet: not the host, except server 1; the internet stays open"
+WWW=https://example.com
+out=$(inside --net internet --allow "$HOST:$P1" <<< "bash try.sh; curl -s --noproxy '*' -m 10 -o /dev/null $WWW && echo internet=works")
+contains "server 1 reachable (--allow)"           "$out" "server1=hello"
+contains "server 2 refused"                       "$out" "server2=blocked(7)"
+if curl -s -m 10 -o /dev/null "$WWW"; then
+    contains "internet reachable, names resolve"  "$out" "internet=works"
+else
+    echo "  - skipped: this computer has no internet"
+fi
+
 step "--net locked: nothing outside, and dev cannot switch it off"
 out=$(inside --net locked << 'EOF'
 nft flush ruleset 2>/dev/null && echo "flush=done" || echo "flush=denied"

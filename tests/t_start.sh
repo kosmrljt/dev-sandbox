@@ -66,5 +66,23 @@ contains "… and says why"                     "$refused_tsi" "incompatible"
 out=$(ds --no-krun --tsi --allow a.b:443);    check "--no-krun: --tsi ignored" test $? -eq 0
 contains "… the firewall stays"               "$out" "filtered (a.b:443)"
 
+# --net internet: everything except the local network
+export FAKE_IMAGE_VERSION=3
+out=$(ds --net internet -- true); args=$(podman_run_args)
+contains "--net internet: firewall on"             "$args" "SANDBOX_FIREWALL=internet"
+contains "… with the right to set it up"           "$args" "--cap-add NET_ADMIN"
+contains "… shown at start"                        "$out" "no local network"
+ds --net internet --allow host.containers.internal:11434 -- true >/dev/null; args=$(podman_run_args)
+contains "… --allow is an exception, not a filter" "$args" "SANDBOX_FIREWALL=internet -e SANDBOX_ALLOW=host.containers.internal:11434"
+refused  "… not with --tsi"                        "incompatible" --net internet --tsi -- true
+FAKE_IMAGE_VERSION=2 refused "… old image refused, not started open" "too old for --net internet" --net internet -- true
+echo 'PROFILE_claude_NET_MODE=internet' > "$T/home/.dev-sandbox/lan.sh"
+ds --config lan -- true >/dev/null
+contains "… as a setting of a profile"             "$(podman_run_args)" "SANDBOX_FIREWALL=internet"
+ds --config lan --allow a.b:443 -- true >/dev/null
+contains "… --allow alone still means: only this"  "$(podman_run_args)" "SANDBOX_FIREWALL=filtered"
+contains "… --proxy: warning"                      "$(ds --net internet --proxy 1080 -- true)" "also the local network"
+unset FAKE_IMAGE_VERSION
+
 teardown
 summary
