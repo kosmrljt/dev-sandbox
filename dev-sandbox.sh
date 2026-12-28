@@ -88,7 +88,7 @@ fi
 SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
-VERSION="1.2.0"                         # dev-sandbox version
+VERSION="1.2.1"                         # dev-sandbox version
 IMAGE_VERSION=4                         # increase when a change needs new images (entrypoint, Dockerfile)
 BASE_IMAGE_VERSION=1                    # increase after changing BASE_OS, BASE_DNF_PACKAGES, BASE_EXTERNAL_TOOLS
 
