@@ -26,7 +26,7 @@ contains     "info: shared volume"             "$(w info)" ".cache → claude-sa
 out=$(w build); log=$(cat "$FAKE_LOG")
 contains     "build: builds that image"        "$log" "-t claude-sandbox-image"
 not_contains "… and no other"                  "$log" "work-sandbox-image"
-contains     "… and names the right profile"   "$out" "Run with: dev-sandbox -p work"
+contains     "… and names the right profile"   "$out" "Run with: dev-sandbox --config work -p work"
 
 : > "$FAKE_LOG"
 w clean --purge >/dev/null; log=$(cat "$FAKE_LOG")

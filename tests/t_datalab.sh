@@ -8,7 +8,9 @@ cp "$REPO_DIR/configs/work.example.sh" "$T/home/.dev-sandbox/work.sh"
 SRC="$T/home/.dev-sandbox/datalab_src"
 H="$T/home/.dev-sandbox/datalab"
 
-ds --config datalab build >/dev/null
+out=$(ds --config datalab build)
+contains "build: the command to run it"    "$out" "Run with: dev-sandbox --config datalab"
+not_contains "… without -p, it is the default" "$out" "-p datalab"
 df=$(cat "$H/Dockerfile")
 check    "build: setup/ copied apart"      test -f "$H/ctx-setup/setup-root.sh"
 check    "build: scripts copied"           test -x "$H/ctx/scripts/bgrun"

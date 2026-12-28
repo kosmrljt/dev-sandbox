@@ -1366,6 +1366,14 @@ base_is_current() {   # IMAGE
     [[ "${v:-1}" == "$BASE_IMAGE_VERSION" ]]
 }
 
+# The command that the user can type for this profile, with the configs of this call
+own_command() {   # PROFILE [-p]   (-p: name the profile also when it is the default)
+    local cmd="dev-sandbox"
+    [[ -z "${LOADED_CONFIGS:-}" ]] || cmd+=" --config ${LOADED_CONFIGS}"
+    [[ "$1" == "$DEFAULT_PROFILE" && -z "${2:-}" ]] || cmd+=" -p $1"
+    echo "$cmd"
+}
+
 do_build() {
     local profile force="${2:-}"
     profile=$(profile_image_owner "$1")
@@ -1393,7 +1401,7 @@ do_build() {
         pcmd rm "$id" >/dev/null
     fi
 
-    ok "Run with: dev-sandbox -p $1"
+    ok "Run with: $(own_command "$1")"
     local agents=()
     get_profile_array_ref "$profile" AGENTS agents
     if [[ -n "${agents[*]}" ]] && pcmd volume exists "$(profile_vol_local "$1")" 2>/dev/null; then
@@ -2000,7 +2008,7 @@ do_exec() {
 
     if [[ -z "$found" ]]; then
         err "No running '${profile}' sandbox for ${project_dir}"
-        err "Start one with: dev-sandbox -p ${profile}"
+        err "Start one with: $(own_command "$profile")"
         err "Or attach to a running one: dev-sandbox exec -s <name>   (names: dev-sandbox ls)"
         exit 1
     fi
@@ -2090,7 +2098,7 @@ do_clean() {   # PROFILE [--purge]
         done
     else
         warn "Volumes not removed (contain data): ${vols[*]}"
-        warn "Use: dev-sandbox -p ${profile} clean --purge"
+        warn "Use: $(own_command "$profile" -p) clean --purge"
     fi
 
     [[ "${extra_vols[*]}" != *@* ]] || info "Shared volumes (@) are never removed here"
@@ -2423,6 +2431,7 @@ _config_in_project() {
 
 # Load one or more configs given as a comma-separated list (e.g.
 # "--config run_ssh_proxy,bg_color"). Each entry is resolved and sourced in order.
+LOADED_CONFIGS=""
 _load_configs() {
     local list="$1" cfg resolved
     IFS=',' read -ra _cfgs <<< "$list"
@@ -2436,6 +2445,7 @@ _load_configs() {
                 exit 1
             fi
             echo "Load $(realpath "$resolved")"
+            LOADED_CONFIGS+="${LOADED_CONFIGS:+,}${cfg}"      # for own_command
             source "$resolved"
         else
             echo "✗ Config file not found: $cfg" >&2

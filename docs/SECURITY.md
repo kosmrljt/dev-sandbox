@@ -311,7 +311,7 @@ Podman normally adds one more layer around a container: SELinux on Fedora, AppAr
 
 - **Why SELinux is off** (`--security-opt label=disable`): with it a container cannot read your project. Podman would have to
   change the SELinux labels of all your project files on the host, which can break other programs that use them
-  ([Podman documentation](https://docs.podman.io/en/latest/markdown/podman-troubleshooting.7.html)). It would also block the shared Wayland socket and devices.
+  ([Podman documentation](https://docs.podman.io/en/latest/markdown/podman-run.1.html#volume-v-source-volume-host-dir-container-dir-options)). It would also block the shared Wayland socket and devices.
 - **Why AppArmor is off** (`--security-opt apparmor=unconfined`): rootless Podman with crun does not start on Ubuntu otherwise.
 
 What this means:
