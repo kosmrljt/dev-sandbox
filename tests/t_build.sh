@@ -22,6 +22,7 @@ base=$(cat "$T/home/.dev-sandbox/base/Dockerfile")
 contains "tools of the base image have names" "$base" "Installing external tool DuckDB ..."
 file=$(cat "$T/home/.dev-sandbox/tool/Dockerfile")
 contains "named tool, comments removed"   "$file" 'Installing tool My tool 2.0 ..." && echo one && echo two'
+contains "clean-up in the same step"      "$file" "RUN trap 'rm -rf /tmp/*"
 contains "tool without a name"            "$file" 'Installing tool ..." && echo unnamed'
 not_contains "commented-out tool skipped" "$file" "disabled"
 
@@ -90,7 +91,7 @@ sed -i 's/^RE_PARTS=.*/RE_PARTS="dotnet cv"/' "$T/home/.dev-sandbox/decompile.sh
 ds --config decompile build >/dev/null
 parts=$(grep -oE 'setup-root.sh [a-z]+' "$T/home/.dev-sandbox/decompile/Dockerfile" | cut -d' ' -f2 | tr '\n' ' ')
 check    "decompile: the selected parts"  test "$parts" = "ghidra dotnet cv "
-check    "… every one cleans /tmp"        test "$(grep -cE 'setup-root.sh [a-z]+ && rm -rf /tmp/' "$T/home/.dev-sandbox/decompile/Dockerfile")" -eq 3
+check    "… every one cleans /tmp"        test "$(grep -cE '^RUN trap .rm -rf /tmp/.* EXIT; .*setup-root.sh [a-z]+$' "$T/home/.dev-sandbox/decompile/Dockerfile")" -eq 3
 contains "… are in the image version"    "$(cat "$FAKE_LOG")" "-dotnet+cv "
 sed -i 's/^RE_PARTS=.*/RE_PARTS="dotnet foo"/' "$T/home/.dev-sandbox/decompile.sh"
 refused  "decompile: unknown part"        "unknown part 'foo'" --config decompile build

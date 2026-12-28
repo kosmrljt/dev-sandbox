@@ -27,6 +27,7 @@ for profile in claude agy research vncgui; do
     not_contains "$profile: no host HOME leaked" "$content" "$T/home"
     contains "$profile: env file for all sessions" "$content" "/run/sandbox-env.sh"
     contains "$profile: git config kept in volume" "$content" 'GIT_CONFIG_GLOBAL="${HOME}/.local/etc/gitconfig${SANDBOX_LOCAL_SUFFIX:-}"'
+    contains "$profile: fish history per profile"  "$content" 'export fish_history="${SANDBOX_PROFILE}"'
 done
 
 teardown

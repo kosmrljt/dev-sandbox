@@ -1,5 +1,7 @@
 # dev-sandbox config: Development with USB, camera, Wayland desktop
 #
+# Superseded by work.example.sh, which has the same devices, serial ports and more tools.
+#
 # Usage:
 #   cp devhw.sh ~/.dev-sandbox/
 #   dev-sandbox --config devhw.sh

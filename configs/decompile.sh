@@ -74,13 +74,12 @@ for _part in ghidra ${RE_PARTS//ghidra/}; do
     grep -q "^part_${_part}()" "${PROFILE_decompile_CTX}/setup/setup-root.sh" \
         || { err "decompile.sh: unknown part '${_part}' in RE_PARTS"; exit 1; }
     PROFILE_decompile_TOOLS+=("# ${_part}
-        RE_VERSIONS=${RE_VERSIONS}${_re_latest} bash /opt/ctx/setup/setup-root.sh ${_part}
-        && rm -rf /tmp/* /tmp/.[!.]*")
+        RE_VERSIONS=${RE_VERSIONS}${_re_latest} bash /opt/ctx/setup/setup-root.sh ${_part}")
 done
 
 # DEV stage (as dev) — Claude Code via its native installer into ~/.local/bin.
 PROFILE_decompile_AGENTS=(
-    "curl -fsSL https://claude.ai/install.sh | bash && rm -rf /tmp/* /tmp/.[!.]* "
+    "curl -fsSL https://claude.ai/install.sh | bash"
 )
 
 PROFILE_decompile_ENV=(

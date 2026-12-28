@@ -772,8 +772,7 @@ podman unshare bash
 ### Rebuild scenarios
 
 ```bash
-# Changed base packages → full rebuild
-rm -rf ~/.dev-sandbox
+# Changed base packages → full rebuild (never delete ~/.dev-sandbox: your configs are there)
 dev-sandbox build -f
 
 # Changed profile packages/agents → profile rebuild

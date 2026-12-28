@@ -13,6 +13,7 @@ with `--config` can add profiles or layer behavior without touching the script.
 - [External config files](#external-config-files)
 - [Rebuilding](#rebuilding)
 - [CLI reference](#cli-reference)
+- [Examples](#examples)
 - [Connecting to host services](#connecting-to-host-services)
 
 ---
@@ -77,6 +78,9 @@ Consequences that trip people up (both handled in [Rebuilding](#rebuilding)):
   agent through a rebuild needs the volume purged — or let the agent self-update.
 - `ROOT_WRAPPERS` / `ROOT_STARTUP` reach existing volumes after a rebuild — unless
   you edited the file; then yours is kept and the new version waits as `<name>.new`.
+- Every command in `TOOLS` and `AGENTS` is its own step in the image. After each one `/tmp` and
+  the caches of pip, uv and npm are deleted, so commands that pass files in `/tmp` belong into
+  one entry (`cmd1 && cmd2`).
 - `DEV_DOTFILES` are yours after the first run: written only if the file isn't there
   yet, so a rebuild won't refresh them. Delete the file (or `clean --purge`) and the
   next run regenerates it.
@@ -220,7 +224,7 @@ dev-sandbox --env KEY                        # forward KEY from the host (use th
 | SSH host keys, `startup.sh` / `startup.local.sh`, wrappers, Privoxy config (`config.local`), config backup | `<profile>-sandbox-rootconf` volume → `/etc/sandbox` | yes |
 | Agent credentials, caches, settings (`.claude`, `.gemini`, `.cache`, …) | `<profile>-sandbox-<name>` volumes → `~/.<name>` | yes |
 | Volumes shared with [`.dir@name`](#same-image-other-volumes-from) | `<name>-sandbox-<dir>` volume → `~/.<dir>` | yes, also after `clean --purge` of a profile that only uses it |
-| System (dnf) packages | the image | only by editing the profile and rebuilding |
+| System (dnf) packages | the image | add them to `DNF` in a config and rebuild, see [Adding a new profile](#adding-a-new-profile) |
 | Anything else outside `/app` and the mounted `~/…` paths | — | lost on exit (`--rm`) |
 
 `/run/sandbox-env.sh` is written on every start (inside the container, not in a
@@ -255,6 +259,13 @@ Build and run:
 ```bash
 dev-sandbox -p test build -f
 dev-sandbox -p test
+```
+
+To add packages to a built-in profile, do not edit the script; a small config is enough:
+
+```bash
+# ~/.dev-sandbox/mytools.sh — then: dev-sandbox --config mytools build
+PROFILE_claude_DNF=(ffmpeg-free strace)
 ```
 
 ### Same image, other volumes (FROM)
@@ -297,8 +308,8 @@ image; log in once.
 - Delete a volume that belongs to no profile with `podman volume rm shared-sandbox-cache`
   (list: `podman volume ls --filter name=-sandbox-`).
 - `.local@claude` shares programs: one agent to update, the same `pip --user` packages, aliases
-  and tmux settings. Only between profiles with the same image. Bash history and git config
-  stay separate, in files with the profile's name (`~/.local/etc/gitconfig-work`). Agents that
+  and tmux settings. Only between profiles with the same image. Bash and fish history and
+  git config stay separate, in files with the profile's name (`~/.local/etc/gitconfig-work`). Agents that
   keep their login in `~/.local/share` (OpenCode) share the login too.
 - `/etc/sandbox` (SSH host keys, startup scripts) is never shared.
 - Note that `ENV_PASS` (secrets) and `PODMAN_ARGS` (mounts, devices, ports) are inherited.
@@ -315,6 +326,35 @@ image; log in once.
 - Share only between profiles you trust equally: through a shared `.cache`, `.local`,
   `.config` or `.claude` one agent can run code in the other, and `.claude` contains the login.
 
+### One base image, your own profiles
+
+One config can load another. That gives a base with all the tools, built once, and small
+profiles on top of it: other logins, agents, devices or ports, without another image.
+
+```bash
+# ~/.dev-sandbox/work.sh
+source "$(dirname "${BASH_SOURCE[0]}")/datalab.sh"    # the base: image and settings
+
+PROFILE_work_FROM=datalab                             # its image, own volumes
+PROFILE_work_VOLUMES=(.claude .config .cache@datalab) # own login, shared cache
+PROFILE_work_ENV=("${PROFILE_datalab_ENV[@]}" "LAB_AGENTS=claude")
+PROFILE_work_PODMAN_ARGS=("${PROFILE_datalab_PODMAN_ARGS[@]}" --device /dev/video0)
+
+ALL_PROFILES=(work datalab)                           # the first one is the default
+```
+
+```bash
+dev-sandbox --config work build      # builds the image of datalab, for both
+dev-sandbox --config work
+```
+
+- [`datalab.sh`](../configs/datalab.sh) is the base: Claude Code, Antigravity, OpenCode and Mistral
+  Vibe (installed at first use), Python, JupyterLab, Chromium and MCP servers.
+- [`work.example.sh`](../configs/work.example.sh) is a profile to start from. Copy it to `work.sh`;
+  a second copy with another name is the next profile.
+- A list you set replaces the one of the base, so start from it, as with `ENV` above.
+- Packages belong to the image: add them in the base.
+
 ---
 
 ## External config files
@@ -326,14 +366,81 @@ Keep profiles or site policies in separate files instead of editing the script.
 > anything as you: read your files, change your sudo rules, install software. Only load
 > configs you trust.
 
+### Installing and updating
+
+[`install.sh`](../install.sh) installs the script and everything in `configs/`, and updates them later:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/install.sh | bash
+
+./install.sh              # from a clone: what is in the clone
+./install.sh datalab      # only this config
+./install.sh -n           # only show what would change
+```
+
+- Files that you did not change are updated together. For a file with your changes it asks,
+  can show the difference, and keeps yours if you press Enter. If you replace it, your last
+  version is in `~/.dev-sandbox/config-backup/`.
+- A directory such as `datalab_src/` always follows its config, `datalab.sh`.
+- Configs of your own are not touched: keep your changes in a file with its own name, such as
+  `work.sh`.
+- The script goes where `dev-sandbox` is in your `PATH`, else to `~/.local/bin`. For another
+  place: `DEV_SANDBOX_BIN=~/scripts/dev-sandbox.sh ./install.sh`.
+
+**Requirements:**
+
+- **Podman 4.x+** 
+- **crun-krun** + **libkrun** — optional, for krun microVM mode. Without them, use `--no-krun` for standard containers
+- **passt** — needed in krun mode (networking for `--allow`, `--net locked` and sessions without SSH); `--allow` and `--net locked` in krun mode need crun 1.27.1+
+
+In krun mode, crun-krun, libkrun and passt are checked before an image is built (`build`, `info`, or the first start).
+
+If running dev-sandbox from a **gocryptfs**-mounted directory, mount with `-allow_other` and enable `user_allow_other` in `/etc/fuse.conf`. Otherwise Podman's user namespace cannot access the FUSE mount.
+
+**By hand:** the script alone is enough, the configs are optional.
+
+```bash
+mkdir -p ~/.local/bin
+curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/dev-sandbox.sh
+chmod +x ~/.local/bin/dev-sandbox
+```
+
+**Removing everything:** first `clean --purge` for each profile you used, with its `--config` if
+it has one. It also deletes the logins.
+
+```bash
+dev-sandbox -p claude clean --purge
+dev-sandbox --config datalab clean --purge
+podman rmi dev-sandbox-base
+rm -r ~/.dev-sandbox ~/.local/bin/dev-sandbox      # also your own configs
+```
+
 ### Usage
 
 ```bash
-dev-sandbox --config ~/my-configs/devhw.sh          # by path
-cp devhw.sh ~/.dev-sandbox/ && dev-sandbox --config devhw.sh   # install, then by name
-dev-sandbox --config devhw.sh -p devhw              # a profile config
+dev-sandbox --config ~/my-configs/my.sh             # by path
+cp my.sh ~/.dev-sandbox/ && dev-sandbox --config my   # install, then by name
+dev-sandbox --config my -p test                     # one of its profiles
 dev-sandbox --config base.sh --config agents.sh     # repeatable / composable
 ```
+
+### Example: a notebook with an agent
+
+The notebook is in the browser on your host, and the agent works in it.
+The MCP server for it is not installed by default: add `jupyter_mcp` to `LAB_PARTS` and build.
+
+```bash
+dev-sandbox --config datalab
+
+# inside
+claude                  # installed at first use: log in, then exit
+jl                      # start JupyterLab, open the printed URL on the host
+lab-mcp on jupyter      # connect the agent to it, once per project
+claude
+```
+
+`_git-guard` is part of the image, so build once: `dev-sandbox --config _git-guard build`. It keeps
+an agent to the rules, but is not a hard barrier.
 
 ### How it works
 
@@ -366,8 +473,8 @@ passed on: in `dev-sandbox -- npx eslint --config ./x.js` it belongs to eslint.
 ### Two types of config files
 
 - **Profile config** — defines a profile (`PROFILE_<name>_*`) and adds it to
-  `ALL_PROFILES`; pick it with `-p <name>`. Examples: `configs/devhw.sh` (USB, camera,
-  Wayland), `configs/decompile.sh` (reverse-engineering toolchain).
+  `ALL_PROFILES`; pick it with `-p <name>`. Examples: `configs/datalab.sh` (several agents,
+  JupyterLab, Wayland), `configs/decompile.sh` (reverse-engineering toolchain).
 - **Add-on config** — defines no profile; it layers behavior onto whatever profile you
   run. Two ways to do that:
   - *container-side* via `ROOT_WRAPPERS` / `ROOT_STARTUP` — e.g. `configs/_git-guard.sh`
@@ -377,7 +484,7 @@ passed on: in `dev-sandbox -- npx eslint --config ./x.js` it belongs to eslint.
     (SSH SOCKS5 tunnel), `configs/bg_color.sh` (terminal background tint),
     `configs/no_logs.sh` (agents do not send usage logs: opt-out variables + blocked hosts).
 
-Combine freely — `dev-sandbox --config devhw.sh --config _git-guard.sh` — and because
+Combine freely — `dev-sandbox --config datalab.sh --config _git-guard.sh` — and because
 add-ons register by unique name, several coexist. `dev-sandbox -p <p> info` shows the
 resolved settings so you can confirm what a config changed.
 
@@ -436,8 +543,8 @@ that copy it themselves). Such a config has to refresh it, or run `clean` before
 
 ### Tips
 
-- `ALL_PROFILES=(devhw)` makes a config self-contained (only its profile is offered);
-  `ALL_PROFILES=(claude devhw research)` adds to the built-ins.
+- `ALL_PROFILES=(datalab)` makes a config self-contained (only its profile is offered);
+  `ALL_PROFILES=(claude datalab research)` adds to the built-ins.
 - Keep secrets out of config files — forward them with `ENV_PASS` / `--env KEY`.
   A value given as `--env KEY=VALUE` is visible in the process list of the host.
 - An add-on config should do nothing unless its trigger is present (e.g. `run_ssh_proxy`
@@ -547,6 +654,19 @@ dev-sandbox help                      Full help
 ```
 
 ---
+
+## Examples
+
+```bash
+# Only what Claude Code needs (install and log in first, with an open network)
+dev-sandbox --allow api.anthropic.com:443 --allow platform.claude.com:443
+
+# VS Code Remote SSH (needs --no-krun)
+dev-sandbox --no-krun --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub
+
+# Resolved settings of a profile
+dev-sandbox -p research info
+```
 
 ## Connecting to host services
 

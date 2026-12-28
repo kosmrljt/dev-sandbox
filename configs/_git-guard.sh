@@ -7,7 +7,7 @@
 #  in the ALL_PROFILES array by attaching hooks from lib/git-guard.sh.
 #
 #  Usage:
-#    dev-sandbox --config devhw.sh --config _git-guard.sh -p devhw build -f
+#    dev-sandbox --config datalab,_git-guard build
 # ═══════════════════════════════════════════════════════════════════════
 
 # Dynamically resolve directory of this script to locate helper libraries

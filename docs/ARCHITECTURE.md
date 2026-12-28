@@ -96,3 +96,23 @@ The script selects automatically:
 | `-v name:/path` | Named volume (persists) |
 | `-v /host:/container` | Bind mount (project directory) |
 | `-p 127.0.0.1:host:container` | Port mapping (SSH, localhost only) |
+
+---
+
+## Choosing a runtime
+
+| Need | Runtime |
+|---|---|
+| VM isolation + firewall | krun, SSH off (auto-passt) |
+| VM isolation + SSH terminal | krun (auto-TSI) or `--tsi` |
+| VS Code Remote SSH | `--no-krun` |
+| Firewall + SSH | `--no-krun` |
+
+krun runs its own Linux kernel inside a microVM — a different isolation boundary than container namespaces. Standard container shares the host kernel but has full support for SSH tunneling and firewall.
+
+## krun limitations
+
+- **krun networking on Fedora (2026-10-25)**: after an update, passt can fail (`start passt` error) because of a crun-krun ↔ passt version mismatch. Workaround: `sudo dnf downgrade passt`, or run with `--tsi`. To test whether an update fixed it: `podman run --rm --annotation run.oci.handler=krun --annotation krun.use_passt=1 fedora:44 echo ok`
+- **krun + SSH port mapping**: Does not work with passt networking. The script uses passt when firewall is active or SSH is off, TSI otherwise; with a firewall, SSH is turned off for that session.
+- **TSI connection bottleneck**: TSI stalls under many concurrent connections (e.g. loading a portal with many resources). This is why passt is preferred. Use `--tsi` only for testing.
+- **No `podman exec` with krun**: `dev-sandbox exec` connects through the session's SSH port instead (start with `--ssh-port`); otherwise use tmux for additional terminals.

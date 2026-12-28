@@ -1,0 +1,124 @@
+#!/bin/bash
+# lab-agents — the agents of this sandbox: installed at first use, into ~/.local.
+#
+#   lab-agents                   which are installed, and where
+#   lab-agents install [name]    install now, instead of at first use (default: all)
+#   lab-agents update  [name]    newest version (they also update themselves)
+#   lab-agents edit    <name>    your script that runs before every start
+#   lab-agents path    <name>    the real program
+#
+# HOW: /usr/local/bin/vibe is a link to this script and comes first in PATH.
+#   1. It looks for the real "vibe" in the rest of PATH, and installs it if missing.
+#   2. It runs before(): settings for this agent only, such as the git user.
+#   3. It starts the real "vibe", which takes the place of this script.
+#
+# YOUR SCRIPT: ~/.local/etc/agents/<name>.sh, created at the first use. It belongs to
+# you (dev), stays in the volume of the profile and is never overwritten; delete it to
+# get the default back. It can also contain its own install().
+# The defaults are in datalab_src/agents/<name>.sh.
+# If a profile shares ~/.local with another one (.local@datalab), it has its own script:
+# <name>-<profile>.sh, a copy of <name>.sh at first. Same names as for the git config.
+set -euo pipefail
+
+SELF=$(readlink -f "$0")
+AGENTS_DIR="$(dirname "$SELF")/../agents"
+OWN_DIR="$HOME/.local/etc/agents"
+own_script() { echo "$OWN_DIR/$1${SANDBOX_LOCAL_SUFFIX:-}.sh"; }
+
+usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$SELF"; }
+die() { echo "✗ $*" >&2; exit 1; }
+
+# The program NAME in PATH that is not a link to this script
+find_real() {
+    local d IFS=:
+    for d in $PATH; do
+        [[ -f "$d/$1" && -x "$d/$1" ]] || continue
+        [[ "$(readlink -f "$d/$1")" != "$SELF" ]] || continue
+        echo "$d/$1"
+        return 0
+    done
+    return 1
+}
+
+# Commits of an agent carry its name; the git settings do not change
+git_as() {   # NAME [EMAIL]
+    local email="${2:-${AGENT}@sandbox.invalid}"
+    export GIT_AUTHOR_NAME="$1" GIT_AUTHOR_EMAIL="$email"
+    export GIT_COMMITTER_NAME="$1" GIT_COMMITTER_EMAIL="$email"
+}
+
+load() {   # NAME
+    AGENT=$1
+    [[ "$AGENT" =~ ^[a-z0-9_-]+$ && -f "$AGENTS_DIR/$AGENT.sh" ]] || die "unknown agent '$AGENT'"
+    before() { :; }
+    # shellcheck disable=SC1090
+    source "$AGENTS_DIR/$AGENT.sh"
+    local own; own=$(own_script "$AGENT")
+    mkdir -p "$OWN_DIR"
+    if [[ ! -e "$own" && -f "$OWN_DIR/$AGENT.sh" ]]; then
+        cp "$OWN_DIR/$AGENT.sh" "$own"
+    elif [[ ! -e "$own" ]]; then
+        {
+            echo "# Runs before every start of $AGENT, in bash. Yours to change (help: lab-agents help)."
+            echo "#   git_as \"Name\" [email]    author of the commits of this agent"
+            echo "#   export NAME=value        environment of this agent only"
+            declare -f before
+        } > "$own"
+    fi
+    # an error in your script must not keep the agent from starting
+    set +eu
+    # shellcheck disable=SC1090
+    source "$own"
+    set -eu
+}
+
+# Messages go to stderr: the output of the agent may be read by a program
+do_install() {   # NAME [update]; two shells at once: the second one waits
+    mkdir -p "$HOME/.local/bin"
+    (
+        flock 9
+        [[ "${2:-}" == update ]] || ! find_real "$1" >/dev/null || exit 0
+        echo "▶ Installing $1 into ~/.local ..."
+        cd "$HOME"
+        install </dev/null
+    ) 9>"$HOME/.local/.lab-agents.lock" >&2 || die "$1 could not be installed (network?)"
+    hash -r
+    find_real "$1" >/dev/null || die "$1 was installed, but is not in PATH"
+}
+
+name=$(basename "$0")
+if [[ "$name" != lab-agents ]]; then
+    load "$name"
+    find_real "$name" >/dev/null || do_install "$name"
+    real=$(find_real "$name")
+    set +eu
+    before
+    exec "$real" "$@"
+fi
+
+# The selected agents are those with a link next to them in PATH
+selected() {
+    local f n
+    for f in "$AGENTS_DIR"/*.sh; do
+        n=$(basename "$f" .sh)
+        [[ "$(readlink -f "$(command -v "$n" || true)")" != "$SELF" ]] || echo "$n"
+    done
+}
+
+action="${1:-status}"
+[[ $# -eq 0 ]] || shift
+case "$action" in
+    help|-h|--help) usage ;;
+    status)
+        for n in $(selected); do printf '%-10s %s\n' "$n" "$(find_real "$n" || echo "not installed (at first use)")"; done ;;
+    edit) load "${1:?name is missing}"; exec "${EDITOR:-vi}" "$(own_script "$1")" ;;
+    path) find_real "${1:?name is missing}" ;;
+    install|update)
+        [[ $# -gt 0 ]] || mapfile -t all < <(selected)
+        for n in "${@:-${all[@]}}"; do
+            load "$n"
+            do_install "$n" "$action"
+            echo "✓ $n: $(find_real "$n")"
+        done ;;
+    *) usage >&2; exit 2 ;;
+esac

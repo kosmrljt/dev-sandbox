@@ -1373,6 +1373,119 @@ the user adopted with `mv` counts as unchanged again.
 
 ---
 
+## 22. One Script, Many Command Names
+
+**Problem:** `jl`, `chrome` and `xwin` all need start, stop, status and log.
+
+**Solution:** links to one script, which looks at the name it was called by (`$0`). BusyBox does the same.
+
+```bash
+ln -s bgrun /usr/local/bin/jl
+
+name=$(basename "$0")
+if [[ "$name" != bgrun ]]; then
+    set -- "${1:-start}" "$name" "${@:2}"     # "jl stop" becomes "bgrun stop jl"
+fi
+```
+
+**Gotcha:** `$0` is the link, `readlink -f "$0"` the real file. Use the first for the name, the
+second to find files next to the script.
+
+---
+
+## 23. A Wrapper With the Same Name as the Program
+
+**Problem:** `vibe` should first install itself if missing and set the git user, then run the real `vibe`.
+
+**Solution:** a wrapper earlier in `PATH`, which searches `PATH` for the same name but skips itself.
+
+```bash
+SELF=$(readlink -f "$0")
+find_real() {
+    local d IFS=:
+    for d in $PATH; do
+        [[ -f "$d/$1" && -x "$d/$1" ]] || continue
+        [[ "$(readlink -f "$d/$1")" != "$SELF" ]] || continue
+        echo "$d/$1"; return 0
+    done
+    return 1
+}
+real=$(find_real "$(basename "$0")") || exit 127
+export GIT_AUTHOR_NAME="Mistral Vibe"         # only for this program
+exec "$real" "$@"
+```
+
+**Gotcha:** `which vibe` finds the wrapper, which then calls itself forever. `exec` replaces the
+wrapper, so signals and the exit code are those of the real program.
+
+---
+
+## 24. A PID Alone Is Not Enough
+
+**Problem:** a PID file says 1234, but that program ended long ago and 1234 is now something else.
+`kill -0 1234` still succeeds.
+
+**Solution:** also store the start time of the process (field 22 of `/proc/PID/stat`).
+
+```bash
+start_time() {
+    local line; line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    set -- ${line##*) }        # after the last ")": the name can contain spaces
+    echo "${20}"               # field 22 of the whole line
+}
+
+echo "$pid $(start_time "$pid")" > app.pid
+
+read -r pid started < app.pid
+[[ "$(start_time "$pid")" == "$started" ]] && echo "still our program"
+```
+
+**Gotcha:** splitting the line on spaces from the left breaks for a process named `my app`.
+
+---
+
+## 25. Background Programs That Survive the Terminal
+
+**Problem:** `program &` ends with the terminal, and `kill $pid` leaves its children running.
+
+**Solution:** `setsid` starts it in a new session. Its PID is then also the number of its process
+group, and a negative number sends the signal to the whole group.
+
+```bash
+setsid program >> app.log 2>&1 < /dev/null &
+pid=$!
+
+kill -TERM -- "-$pid"          # the program and its children
+```
+
+**Gotcha:** `$!` is right only in a script. In an interactive shell `setsid` can fork, and the
+program then has another PID.
+
+---
+
+## 26. Asking Questions in `curl ... | bash`
+
+**Problem:** stdin is the script itself, so `read` swallows the next lines of the script instead of
+the answer.
+
+**Solution:** talk to the terminal directly, and have a safe answer when there is none.
+
+```bash
+ask() {
+    local answer
+    if ! { printf '%s [y/N] ' "$1" > /dev/tty; } 2>/dev/null; then return 1; fi    # cron, CI
+    read -r answer < /dev/tty
+    [[ "$answer" == [Yy]* ]]
+}
+```
+
+**Gotcha:** in a piped script `${BASH_SOURCE[0]}` is not a file: it is empty, or `main` inside a
+function. A script that looks for files "next to itself" then uses the current directory, which
+can be a project that an agent writes to. Check that the file really exists. And put everything
+in `main() { ...; }; main "$@"`, so that a broken download does not run half a script.
+
+---
+
 ## Summary
 
 | # | Trick | When to use |
@@ -1398,3 +1511,8 @@ the user adopted with `mv` counts as unchanged again.
 | 19 | Config → Dockerfile | Generating build files from arrays |
 | 20 | Heredoc embedding | Config strings in generated scripts |
 | 21 | Checksum of generated file | Defaults that update but keep user edits |
+| 22 | `$(basename "$0")` | One script behind several commands |
+| 23 | Search `PATH`, skip itself, `exec` | Wrapper with the name of the program |
+| 24 | PID + start time | Never signal a stranger |
+| 25 | `setsid`, `kill -- -PID` | Background programs with children |
+| 26 | `/dev/tty` | Questions in `curl ... \| bash` |

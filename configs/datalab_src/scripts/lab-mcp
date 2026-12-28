@@ -1,0 +1,169 @@
+#!/bin/bash
+# lab-mcp — switch MCP servers on and off for the agents in this sandbox.
+#
+#   lab-mcp                        what is on, for every installed agent
+#   lab-mcp on  browser            Chromium            (start it with: chrome)
+#   lab-mcp on  jupyter            the open notebook   (start JupyterLab with: jl)
+#   lab-mcp on  serena             search and edit code by symbols
+#   lab-mcp off browser
+#   lab-mcp on  browser -a agy     only for one agent: claude, agy, opencode, vibe
+#
+# Applies to:  claude               this project
+#              agy, opencode, vibe  all projects of this dev-sandbox profile
+# Nothing is written into the project. It takes effect when the agent is started
+# the next time. The agent itself starts the server, with: lab-mcp run <server>
+set -euo pipefail
+
+SERVERS=(browser jupyter serena)
+AGENTS=(claude agy opencode vibe)
+
+usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; }
+die() { echo "✗ $*" >&2; exit 1; }
+one_of() { local x; for x in "${@:2}"; do [[ "$x" != "$1" ]] || return 0; done; return 1; }
+
+program() {   # behind each server
+    case "$1" in
+        browser) echo chrome-devtools-mcp ;;
+        jupyter) echo jupyter-mcp-server ;;
+        serena)  echo serena ;;
+    esac
+}
+
+# Settings files: FILE get|on|off NAME [COMMAND...]
+json() {
+    python3 - "$@" <<'PY'
+import json, os, sys
+path, action, name, *command = sys.argv[1:]
+opencode = "/opencode/" in path
+key = "mcp" if opencode else "mcpServers"
+try:
+    with open(path) as f:
+        text = f.read()
+    data = json.loads(text) if text.strip() else {}
+except FileNotFoundError:
+    data = {}
+except ValueError as e:
+    sys.exit(f"✗ {path} is not valid JSON, nothing changed: {e}")
+servers = data.setdefault(key, {})
+if action == "get":
+    s = servers.get(name)
+    sys.exit(0 if s and s.get("enabled", True) and not s.get("disabled") else 1)
+if action == "off":
+    if servers.pop(name, None) is None:
+        sys.exit(0)
+elif opencode:
+    servers[name] = {"type": "local", "command": command, "enabled": True}
+else:
+    servers[name] = {"command": command[0], "args": command[1:]}
+os.makedirs(os.path.dirname(path), exist_ok=True)
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+os.replace(tmp, path)
+PY
+}
+
+# agent AGENT get|on|off SERVER
+agent() {
+    local name="lab-$3" file
+    local -a cmd=(lab-mcp run "$3" "$1")
+    case "$1" in
+        claude)
+            case "$2" in
+                get) claude mcp get "$name" >/dev/null 2>&1 ;;
+                off) claude mcp remove --scope local "$name" >/dev/null 2>&1 || true ;;
+                on)  agent claude off "$3"
+                     claude mcp add --scope local "$name" -- "${cmd[@]}" >/dev/null ;;
+            esac
+            return ;;
+        vibe)
+            case "$2" in
+                get) python3 - "${VIBE_HOME:-$HOME/.vibe}/config.toml" "$name" <<'PY' ;;
+import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        servers = tomllib.load(f).get("mcp_servers", [])
+except (FileNotFoundError, tomllib.TOMLDecodeError):
+    servers = []
+sys.exit(0 if any(s.get("name") == sys.argv[2] and not s.get("disabled") for s in servers) else 1)
+PY
+                off) vibe mcp remove "$name" >/dev/null 2>&1 || true ;;
+                on)  agent vibe off "$3"
+                     vibe mcp add "$name" --transport stdio --command "${cmd[0]}" \
+                         --arg "${cmd[1]}" --arg "${cmd[2]}" --arg "${cmd[3]}" >/dev/null ;;
+            esac
+            return ;;
+        agy)      file="$HOME/.gemini/config/mcp_config.json" ;;
+        opencode) file="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" ;;
+    esac
+    json "$file" "$2" "$name" "${cmd[@]}"
+}
+
+# Started by an agent: SERVER AGENT
+run() {
+    case "$1" in
+        browser) exec chrome mcp ;;
+        jupyter) exec jl mcp ;;
+        serena)
+            local context=ide
+            case "${2:-}" in claude) context=claude-code ;; agy) context=antigravity ;; esac
+            export SERENA_HOME="${SERENA_HOME:-$HOME/.local/share/serena}"
+            exec serena start-mcp-server --context "$context" --project "$PWD" \
+                --enable-web-dashboard false --open-web-dashboard false ;;
+        *) die "unknown MCP server '${1:-}' (${SERVERS[*]})" ;;
+    esac
+}
+
+cd "${SANDBOX_PROJECT_DIR:-$PWD}"
+action="${1:-status}"
+[[ $# -eq 0 ]] || shift
+case "$action" in
+    help|-h|--help) usage; exit 0 ;;
+    run) run "$@" ;;
+    status|on|off) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+only="" servers=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -a|--agent) only="${2:-}"; one_of "$only" "${AGENTS[@]}" || die "unknown agent '$only' (${AGENTS[*]})"; shift 2 ;;
+        *) one_of "$1" "${SERVERS[@]}" || die "unknown MCP server '$1' (${SERVERS[*]})"; servers+=("$1"); shift ;;
+    esac
+done
+
+agents=()
+for a in ${only:-"${AGENTS[@]}"}; do
+    # installed ones only: asking must not install an agent
+    if "$(dirname "$(readlink -f "$0")")/lab-agents" path "$a" >/dev/null; then agents+=("$a"); fi
+done
+[[ ${#agents[@]} -gt 0 ]] || die "not installed yet: ${only:-${AGENTS[*]}} (start it once, or: lab-agents install)"
+
+if [[ "$action" == status ]]; then
+    printf '%-10s' ""; printf '%-10s' "${agents[@]}"; echo
+    for s in "${SERVERS[@]}"; do
+        printf '%-10s' "$s"
+        if ! command -v "$(program "$s")" >/dev/null; then echo "not installed"; continue; fi
+        for a in "${agents[@]}"; do
+            if agent "$a" get "$s"; then printf '%-10s' on; else printf '%-10s' off; fi
+        done
+        echo
+    done
+    exit 0
+fi
+
+[[ ${#servers[@]} -gt 0 ]] || { usage >&2; exit 2; }
+for s in "${servers[@]}"; do
+    if [[ "$action" == on ]] && ! command -v "$(program "$s")" >/dev/null; then
+        part=$s; [[ "$s" != jupyter ]] || part=jupyter_mcp
+        die "$(program "$s") is not installed: add '$part' to LAB_PARTS and run build"
+    fi
+    for a in "${agents[@]}"; do agent "$a" "$action" "$s"; done
+    echo "✓ $s is $action for: ${agents[*]}"
+    [[ "$action" == on ]] || continue
+    case "$s" in
+        browser) echo "  start it before use: chrome" ;;
+        jupyter) echo "  start it before the agent: jl" ;;
+    esac
+done

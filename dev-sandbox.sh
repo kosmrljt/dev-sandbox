@@ -594,7 +594,7 @@ check_prereqs() {
         if crun --version 2>/dev/null | grep -c '+LIBKRUN' >/dev/null; then
             ok "crun + libkrun"
         else
-            err "crun-krun not installed: sudo dnf install crun-krun"
+            err "crun-krun not installed: sudo dnf install crun-krun (or use --no-krun)"
             missing=1
         fi
         # crun can be built with krun support while the library itself is missing
@@ -702,13 +702,16 @@ one_line() { sed -E 's/(^|[[:space:]])#.*$//' <<< "$1" | tr '\n' ' ' | sed 's/  
 
 # Dockerfile RUN lines for install commands; a first line "# Name" is shown in the build
 run_lines() {   # KIND COMMANDS...
+    # Cleaned up in the same step: a file deleted in a later one still takes space in the
+    # image. A trap, so that it works after any command and keeps its exit code.
+    local clean="trap 'rm -rf /tmp/* /tmp/.[!.]* ~/.npm/_cacache ~/.npm/_logs ~/.cache/pip ~/.cache/uv 2>/dev/null' EXIT"
     local kind="$1" item cmd name
     for item in "${@:2}"; do
         cmd=$(one_line "$item")
         [[ -n "$cmd" ]] || continue
         name="..."
         [[ "$item" =~ ^[[:space:]]*#\ *([A-Za-z0-9\ ._+-]+) ]] && name="${BASH_REMATCH[1]} ..."
-        echo "RUN (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing ${kind} ${name}\" && ${cmd}"
+        echo "RUN ${clean}; (set -o pipefail) 2>/dev/null && set -o pipefail; echo \"▶ Installing ${kind} ${name}\" && ${cmd}"
     done
 }
 
@@ -1273,6 +1276,8 @@ PXYEOF
 unset SANDBOX_SUDO_HASH
 # "git config --global" → .local volume (~/.gitconfig would be lost on restart)
 [ -d "\${HOME}/.local/etc" ] && export GIT_CONFIG_GLOBAL="\${HOME}/.local/etc/gitconfig\${SANDBOX_LOCAL_SUFFIX:-}"
+# Shared .local: fish history in ~/.local/share/fish/<profile>_history
+[ -z "\${SANDBOX_LOCAL_SUFFIX:-}" ] || export fish_history="\${SANDBOX_PROFILE}"
 if [ -n "\${BASH_VERSION:-}" ] && [ -n "\${PS1:-}" ] && [ -n "\${SANDBOX_COLOR:-}" ]; then
     if [ "\${EUID:-1}" = 0 ]; then
         # root (sudo -i / sudo -s): bold red "root" and "#"
@@ -1557,7 +1562,7 @@ do_run() {
     env_flags+=(-e "COLORTERM=truecolor")
     env_flags+=(-e "SANDBOX_PROFILE=${profile}")
 
-    # Shared .local: own names for bash history and git config
+    # Shared .local: own names for bash and fish history and git config
     [[ "$vol_local" == "${profile}-sandbox-local" ]] || env_flags+=(-e "SANDBOX_LOCAL_SUFFIX=-${profile}")
 
     # Profile color for prompt
