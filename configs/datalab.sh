@@ -63,6 +63,7 @@ PROFILE_datalab_DESCRIPTION="Data lab — ${LAB_AGENTS// /, } (GPU + Wayland)"
 PROFILE_datalab_COLOR="34"            # blue prompt
 PROFILE_datalab_USE_KRUN=false        # required — pass host GPU/sockets
 PROFILE_datalab_SSH_PORT=0
+PROFILE_datalab_NET_MODE="internet"    # not your local network and computer; for one session: --net open
 # Increase the number after changing datalab_src or the packages below
 PROFILE_datalab_IMAGE_VERSION="12-${LAB_PARTS// /+}"
 # Copied into the image (/opt/ctx) at every build

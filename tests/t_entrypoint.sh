@@ -30,5 +30,8 @@ for profile in claude agy research vncgui; do
     contains "$profile: fish history per profile"  "$content" 'export fish_history="${SANDBOX_PROFILE}"'
 done
 
+# Files of dev that root copies are read as dev: a link must not reveal what only root may read
+contains "claude: config backup is read as dev"  "$(cat "$T/gen/claude/entrypoint.sh")" 'runuser -u "${U}" -- cat "$cfg" > "$rootbackup.tmp"'
+
 teardown
 summary

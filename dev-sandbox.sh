@@ -89,7 +89,7 @@ SANDBOX_BASE="${HOME}/.dev-sandbox"     # Build files location
 BASE_IMAGE_NAME="dev-sandbox-base"      # Base podman image name
 # Default profile is the first entry in ALL_PROFILES
 VERSION="1.2.0"                         # dev-sandbox version
-IMAGE_VERSION=3                         # increase when a change needs new images (entrypoint, Dockerfile)
+IMAGE_VERSION=4                         # increase when a change needs new images (entrypoint, Dockerfile)
 BASE_IMAGE_VERSION=1                    # increase after changing BASE_OS, BASE_DNF_PACKAGES, BASE_EXTERNAL_TOOLS
 
 # Base OS
@@ -279,9 +279,11 @@ if [ ! -f "$cfg" ]; then
         echo "▶ Config restored from rootconf backup"
     fi
 fi
-if [ -f "$cfg" ]; then
-    cp "$cfg" "$rootbackup" 2>/dev/null || true
+# read as dev: $cfg can be a link to a file that only root may read
+if runuser -u "${U}" -- cat "$cfg" > "$rootbackup.tmp" 2>/dev/null; then
+    mv "$rootbackup.tmp" "$rootbackup"
 fi
+rm -f "$rootbackup.tmp"
 '
 
 # Claude wrapper — checks config before starting
@@ -355,7 +357,7 @@ PROFILE_research_PODMAN_ARGS=(
 
 PROFILE_vncgui_DESCRIPTION="GUI sandbox — VNC + XFCE for graphical apps"
 PROFILE_vncgui_COLOR="35"               # Purple prompt
-PROFILE_vncgui_USE_KRUN=false           # Standard container (device access)
+PROFILE_vncgui_USE_KRUN=false           # Standard container; --krun works too
 PROFILE_vncgui_SSH_PORT=2231
 PROFILE_vncgui_DNF=(
     tigervnc-server

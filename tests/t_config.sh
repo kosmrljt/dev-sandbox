@@ -48,5 +48,16 @@ for p in claude agy vncgui; do
 done
 contains     "no_logs keeps the profile's ENV"             "$args" "-e DISPLAY=:1"
 
+# configs/run_ssh_proxy.sh: the proxy only on 127.0.0.1 when pasta can lead it into the sandbox
+cp "$REPO_DIR/configs/run_ssh_proxy.sh" "$T/home/.dev-sandbox/"
+printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\n' "$T" > "$T/bin/ssh"; chmod +x "$T/bin/ssh"
+proxy() { : > "$T/ssh.log"; ds --config run_ssh_proxy --proxy 1080 "$@" -- true >/dev/null; args=$(podman_run_args); }
+FAKE_RUNTIME=pasta proxy --no-krun
+contains     "ssh proxy: only on 127.0.0.1"           "$(cat "$T/ssh.log")" "-D 127.0.0.1:1080"
+contains     "ssh proxy: port led into the sandbox"   "$args" "--network pasta:-T,1080 -e SANDBOX_PRIVOXY_SOCKS=127.0.0.1:1080"
+proxy --no-krun
+contains     "ssh proxy without pasta: all addresses" "$(cat "$T/ssh.log")" "-D 0.0.0.0:1080"
+not_contains "and no pasta option"                    "$args" "pasta"
+
 teardown
 summary

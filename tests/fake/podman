@@ -7,6 +7,7 @@
 #   FAKE_IMAGE_VERSION=V   version label of the image, FAKE_BUILT_BY=V: dev-sandbox version
 #   FAKE_BASE_VERSION=V    base version label of the images
 #   FAKE_BUILD_RC=N        exit status of "podman build" (default 0)
+#   FAKE_RUN_CMD=CMD       what the agent does in "podman run", in the project directory
 #   FAKE_RUN_RC=N          exit status of "podman run" (default 0)
 #   FAKE_RUNTIME=PATH      runtime reported by "podman info" (default crun)
 #   FAKE_LIVE=NAME         running container listed by "podman ps"
@@ -48,6 +49,7 @@ case "${1:-}" in
     create)    echo fakeid ;;
     build)     exit "${FAKE_BUILD_RC:-0}" ;;
     images)    echo "1.6 GB" ;;
-    run)       exit "${FAKE_RUN_RC:-0}" ;;
+    run)       [[ -z "${FAKE_RUN_CMD:-}" ]] || bash -c "$FAKE_RUN_CMD"
+               exit "${FAKE_RUN_RC:-0}" ;;
     *)         exit 0 ;;
 esac

@@ -21,6 +21,7 @@ check what would have been passed to `podman run`. Run them as a normal user.
 | `t_clean.sh` | `clean` / `--purge`: the right profile, staged `ctx/`, failures reported |
 | `t_session.sh` | active session and `--force`, `exec` with krun, failed start, options without effect |
 | `t_start.sh` | refused start directories, symlinked name, crun version check, `research` network |
+| `t_hook_check.sh` | `hook_check`: hooks and settings, existing and changed, are shown; nothing of the project is run |
 | `t_cli.sh` | options → `podman run` arguments: exit status of `-- cmd`, secrets by name only, `--allow-dns`, warnings |
 
 Not covered at any level (manual, see [docs/TESTING.md](../docs/TESTING.md)): the

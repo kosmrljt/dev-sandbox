@@ -43,7 +43,7 @@ account (paid plan). Type `exit` to leave: your files are in your folder; logins
 **Next time:** the same `cd` and `dev-sandbox`, then `claude --continue`.
 
 The script alone is enough, the configs are extras:
-[manual install, update, removal](docs/CONFIGURATION.md#installing-and-updating).
+[read it first, install by hand, update, remove](docs/CONFIGURATION.md#installing-and-updating).
 
 ## Profiles
 
@@ -58,10 +58,12 @@ dev-sandbox -p research     # empty, for an agent you do not trust yet
 
 ## Common options
 
+By default the sandbox can reach the internet, your local network and services on your computer.
+
 ```bash
-dev-sandbox --net internet                  # not your local network (default: everything is open)
+dev-sandbox --net internet                  # internet, but not your local network and computer
 dev-sandbox --net locked                    # no network
-dev-sandbox --allow example.com:443         # only this destination
+dev-sandbox --allow api.anthropic.com:443 --allow platform.claude.com:443    # only Claude (install and log in first)
 dev-sandbox --proxy 1080                    # everything through a SOCKS proxy on the host
 dev-sandbox --env ANTHROPIC_API_KEY         # pass a variable from the host
 dev-sandbox --ram 8192 --cpus 8             # limits
@@ -87,6 +89,7 @@ dev-sandbox --config datalab,no_logs        # a profile and an add-on
 |---|---|
 | [`no_logs`](configs/no_logs.sh) | Agents do not send usage logs |
 | [`_git-guard`](configs/_git-guard.sh) | Blocks `git push` and destructive git commands. Load it at every `build` |
+| [`hook_check`](configs/hook_check.sh) | Warns when a session added a hook (git, Claude Code, VS Code) that can start a program on your host |
 | [`run_ssh_proxy`](configs/run_ssh_proxy.sh) | Opens an SSH tunnel for `--proxy` |
 | [`add_args`](configs/add_args.sh) | Extra podman options for one session |
 | [`pin_name`](configs/pin_name.sh) | Fixed sandbox name for a directory |
@@ -100,8 +103,9 @@ or [more packages](docs/CONFIGURATION.md#adding-a-new-profile).
 - On Fedora a session runs in a krun microVM, a small VM with its own kernel. `--no-krun` uses a
   standard container: [which one to choose](docs/ARCHITECTURE.md#choosing-a-runtime),
   [krun limitations](docs/ARCHITECTURE.md#krun-limitations).
-- The agent can change everything in your project, also `.git/hooks`, which run on your host. See
-  the [security model](docs/SECURITY.md).
+- The agent can read everything in your project, also passwords in `.env` files.
+- What the agent writes can run on your host later, when you build the project or use git there. Run it in the
+  sandbox, or [review it first](docs/SECURITY.md#what-the-agent-writes-can-later-run-on-your-host).
 
 ## Related
 

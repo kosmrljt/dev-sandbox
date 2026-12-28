@@ -35,6 +35,14 @@ curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/instal
 ./install.sh -n           # only show what would change
 ```
 
+**To read it first, or to stay on one version**, take a clone and look at `dev-sandbox.sh` and `install.sh`; `./install.sh -n`
+changes nothing. Or name a commit, which cannot change later:
+
+```bash
+R=COMMIT      # from the list of commits on GitHub, or a version such as v1.2.0
+curl -fsSL "https://raw.githubusercontent.com/kosmrljt/dev-sandbox/$R/install.sh" | BRANCH=$R bash
+```
+
 - Files that you did not change are updated together. For a file with your changes it asks, can show the
   difference, and keeps yours if you press Enter. If you replace it, your last version is in
   `~/.dev-sandbox/config-backup/`.
@@ -55,14 +63,15 @@ curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-
 chmod +x ~/.local/bin/dev-sandbox
 ```
 
-**Removing everything:** first `clean --purge` for each profile you used, with its `--config` if it has one.
-It also deletes the logins.
+**Removing everything:** first `clean --purge` for each profile you used, with its `--config` if it has one. It also
+deletes the logins. A profile with `FROM`, such as `work`, has no image: clean the other one too, here `datalab`.
 
 ```bash
 dev-sandbox -p claude clean --purge
 dev-sandbox --config datalab clean --purge
 podman rmi dev-sandbox-base
 rm -r ~/.dev-sandbox ~/.local/bin/dev-sandbox      # also your own configs
+podman volume ls --filter name=-sandbox-           # what is left: shared volumes, remove with podman volume rm
 ```
 
 **A project in a gocryptfs directory:** mount it with `-allow_other` and enable `user_allow_other` in
@@ -224,6 +233,7 @@ For your own profile, build on `datalab`, [as below](#one-base-image-your-own-pr
 
 ```bash
 dev-sandbox -p vncgui
+dev-sandbox -p vncgui --krun                            # the whole desktop in a small VM
 dev-sandbox -p vncgui --env SANDBOX_VNC_PASS=secret      # own password, up to 8 characters
 
 vncviewer localhost:5901        # on the host; default password: sandbox
@@ -376,7 +386,46 @@ psql -h host.containers.internal -U myuser mydb        # PostgreSQL on the host
 getent hosts host.containers.internal                  # check that the name works
 ```
 
-With the firewall, allow it: `--allow host.containers.internal:11434`.
+This works for services that listen on all addresses (`0.0.0.0`). With the firewall, also with `--net internet`, allow it:
+`--allow host.containers.internal:11434`.
+
+### A service that listens only on 127.0.0.1
+
+Many do, for good reason: then [nobody else in your network can reach them](SECURITY.md#services-on-your-computer-0000-or-127001).
+Do not open them to `0.0.0.0` for the sandbox.
+In a standard container podman can lead one port straight to `127.0.0.1` of your computer:
+
+```bash
+ADD_PODMAN_ARGS='--network pasta:-T,5432' dev-sandbox --no-krun --config add_args
+psql -h 127.0.0.1 -U myuser mydb      # in the sandbox: PostgreSQL on the host
+```
+
+Now `127.0.0.1:5432` in the sandbox is `127.0.0.1:5432` on the host, and only this port. More ports: `pasta:-T,5432,-T,11434`.
+The firewall does not block it, with any `--net` option. The same port must be free in the sandbox. It needs podman 5 or newer.
+
+**Example: the agent uses Chrome on your computer.** On the host, start a separate Chrome, without your logins:
+
+```bash
+google-chrome --remote-debugging-port=9223 --user-data-dir="$HOME/.chrome-mcp"
+ADD_PODMAN_ARGS='--network pasta:-T,9223' dev-sandbox --config datalab,add_args
+```
+
+In the sandbox:
+
+```bash
+curl http://127.0.0.1:9223/json/version      # test: Chrome answers
+claude mcp add chrome-host -- chrome-devtools-mcp --browserUrl http://127.0.0.1:9223
+```
+
+Port 9223, because the browser inside datalab uses 9222.
+
+> ⚠️ **This opens the sandbox.** Chrome runs on your host as you, and the agent controls it completely. Through it the agent can
+> open `file:///home/you/.ssh/...`, save files in your home directory, and reach `localhost` and your local network. The separate
+> `--user-data-dir` protects only your logins and cookies. Use it with an agent that you would also run without a sandbox, and close
+> Chrome afterwards.
+
+Most of the time you do not need it: the [browser inside datalab](#example-a-notebook-with-an-agent) also opens a window on
+your desktop, the agent uses it in the same way, and it sees only the sandbox.
 
 ---
 
@@ -503,7 +552,7 @@ DEV_SANDBOX_STORAGE="/mnt/disk2/podman" dev-sandbox
 
 | Name | Default | |
 |---|---|---|
-| `NET_MODE` | `open` | `open`, `internet` = not the local network, `locked`, or `filtered` = only what `--allow` and the proxy open. `--allow` itself is only an option, not a setting |
+| `NET_MODE` | `open`, `datalab`: `internet` | `open`, `internet` = not the local network, `locked`, or `filtered` = only what `--allow` and the proxy open. `--allow` itself is only an option, not a setting |
 | `RUN_PRIVOXY` | `false` | HTTP proxy in the sandbox on port 8118, passes everything to the SOCKS proxy |
 | `PRIVOXY_SOCKS` | `host.containers.internal:1080` | Address of the SOCKS proxy |
 | `SSH_PORT` | `0` | SSH server on this port of your host, `127.0.0.1` only; `0` = off |
@@ -551,7 +600,7 @@ and npm are deleted, so commands that share files in `/tmp` belong in one entry:
   `dev-sandbox -- npx eslint --config ./x.js`.
 - **An add-on** should do nothing unless it is needed, like `run_ssh_proxy`, which acts only with `--proxy`.
   Then it can always be loaded. It works either in the sandbox, with `ROOT_WRAPPERS` and `ROOT_STARTUP`
-  (`_git-guard`), or on the host, with hooks (`run_ssh_proxy`, `bg_color`).
+  (`_git-guard`), or on the host, with hooks (`hook_check`, `run_ssh_proxy`).
 
 ### Run hooks (pre/post-run)
 

@@ -8,7 +8,7 @@
 #   ./install.sh -n             only show what would change
 #   ./install.sh -y             yes to all questions
 #   ./install.sh NAME ...       only these configs (also if they are up to date), not the script
-#   BRANCH=main ./install.sh    download this branch (without a clone; default: develop)
+#   BRANCH=main ./install.sh    download this branch, tag or commit (without a clone; default: develop)
 #
 # The script goes where "dev-sandbox" is now, else to ~/.local/bin (or set DEV_SANDBOX_BIN).
 #
@@ -203,8 +203,8 @@ main() {
         local branch="${BRANCH:-develop}"
         TMP=$(mktemp -d)
         trap 'rm -rf "$TMP"' EXIT
-        echo "▶ Downloading branch ${branch} to ${TMP} ..."
-        curl -fsSL "https://github.com/kosmrljt/dev-sandbox/archive/refs/heads/${branch}.tar.gz" \
+        echo "▶ Downloading ${branch} to ${TMP} ..."
+        curl -fsSL "https://github.com/kosmrljt/dev-sandbox/archive/${branch}.tar.gz" \
             | tar -xz -C "$TMP" --strip-components=1
         src="$TMP"
     fi

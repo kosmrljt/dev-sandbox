@@ -91,8 +91,8 @@ A session runs in one of two ways:
 | VS Code Remote SSH ([trusted sandbox only](SECURITY.md#vs-code-remote-ssh)) | ✓, not with `--tsi` | ✓ |
 | Memory (`--ram`) | size of the VM | a limit |
 
-A profile sets its own runtime: `vncgui` and `datalab` use a standard container, because they need
-devices, or a desktop. The options `--krun` and `--no-krun` change it for one session.
+A profile sets its own runtime: `datalab` uses a standard container, because it needs the GPU and windows on
+your desktop. `vncgui` uses one too, but has its own desktop, which you see through a port, so it also works with `--krun`. The options `--krun` and `--no-krun` change it for one session.
 
 ---
 
@@ -119,6 +119,9 @@ or services on your computer. With it, `--allow` makes an exception:
 ```bash
 dev-sandbox --net internet --allow host.containers.internal:11434     # also Ollama on your computer
 ```
+
+`datalab` starts with it. To have it at every start in another profile, put it into a [config](CONFIGURATION.md#your-own-config):
+`PROFILE_claude_NET_MODE="internet"`.
 
 `--allow` alone always means "only this", also if the profile has `NET_MODE="internet"`.
 
@@ -267,7 +270,7 @@ The main ones that the script passes to `podman run`:
 | `--annotation run.oci.handler=krun` | krun microVM |
 | `--annotation krun.use_passt=1` | passt instead of TSI |
 | `--userns keep-id` | `dev` has your user ID |
-| `--security-opt label=disable` | No SELinux labels, so the project needs no relabeling ([more](SECURITY.md#disabled-host-security-modules)) |
+| `--security-opt label=disable` | No SELinux labels, so the project needs no relabeling ([more](SECURITY.md#selinux-and-apparmor)) |
 | `--security-opt apparmor=unconfined` | No AppArmor profile, needed on Ubuntu |
 | `--cap-add NET_ADMIN` | Lets root in the sandbox set up the firewall; only when there is one |
 | `-v name:/path` | Volume |

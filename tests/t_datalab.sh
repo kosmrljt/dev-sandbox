@@ -26,7 +26,9 @@ not_contains "LAB_PARTS empty: no Chromium" "$(cat "$H/Dockerfile")" " chromium 
 contains "unknown agent refused"           "$(LAB_AGENTS=foo ds --config datalab -- true)" "unknown agent 'foo'"
 contains "unknown part refused"            "$(LAB_PARTS=foo ds --config datalab -- true)" "unknown part 'foo'"
 
+export FAKE_IMAGE_VERSION=4      # --net internet, the default here, refuses an old image
 ds --config datalab -- true >/dev/null; args=$(podman_run_args)
+contains "network: internet by default"    "$args" "-e SANDBOX_FIREWALL=internet"
 contains "Jupyter only on 127.0.0.1"       "$args" "-p 127.0.0.1:8888:8888"
 
 # sound: off by default; a profile on top turns it on for itself, without a build
