@@ -604,7 +604,7 @@ dev-sandbox -p research info
 
 ```bash
 dev-sandbox --version
-# dev-sandbox v1.1.0
+# dev-sandbox v1.2.0
 ```
 
 ## 22. TSI Override

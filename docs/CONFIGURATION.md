@@ -28,7 +28,7 @@ looking things up. Why things work this way is in [Architecture](ARCHITECTURE.md
 [`install.sh`](../install.sh) installs the script and everything in `configs/`, and updates them later:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/install.sh | bash
 
 ./install.sh              # from a clone: what is in the clone
 ./install.sh datalab      # only this config
@@ -59,7 +59,7 @@ reported before the first build.
 
 ```bash
 mkdir -p ~/.local/bin
-curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/dev-sandbox.sh
+curl -o ~/.local/bin/dev-sandbox https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/dev-sandbox.sh
 chmod +x ~/.local/bin/dev-sandbox
 ```
 

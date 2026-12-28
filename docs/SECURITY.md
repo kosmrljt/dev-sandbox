@@ -237,9 +237,8 @@ ADD_PODMAN_ARGS='--network pasta:-T,5432' dev-sandbox --no-krun --config add_arg
 ```
 
 In the sandbox, `127.0.0.1:5432` is now the service on your computer, and nobody else in the network sees it
-([more, with examples](CONFIGURATION.md#a-service-that-listens-only-on-127001)). The add-on `run_ssh_proxy` does this by itself. We are
-still testing this way, and it works only in a standard container. If it proves itself, it will get its own option. In krun
-`run_ssh_proxy` still listens on `0.0.0.0`, and warns you.
+([more, with examples](CONFIGURATION.md#a-service-that-listens-only-on-127001)). The add-on `run_ssh_proxy` does this by itself. It
+works only in a standard container: in krun `run_ssh_proxy` listens on `0.0.0.0`, and warns you.
 
 **2. Close the port in the firewall of your computer.** Fedora Workstation leaves all ports from 1025 up open by default, so check
 yours: `sudo firewall-cmd --list-all`. This closes one port for other devices, until the next restart (`--permanent` keeps it):
@@ -312,7 +311,7 @@ Podman normally adds one more layer around a container: SELinux on Fedora, AppAr
 
 - **Why SELinux is off** (`--security-opt label=disable`): with it a container cannot read your project. Podman would have to
   change the SELinux labels of all your project files on the host, which can break other programs that use them
-  ([Podman documentation](https://docs.podman.io/en/latest/markdown/podman-run.1.html#volume-v-source-volume-host-dir-container-dir-options)). It would also block the shared Wayland socket and devices.
+  ([Podman documentation](https://docs.podman.io/en/latest/markdown/podman-troubleshooting.7.html)). It would also block the shared Wayland socket and devices.
 - **Why AppArmor is off** (`--security-opt apparmor=unconfined`): rootless Podman with crun does not start on Ubuntu otherwise.
 
 What this means:

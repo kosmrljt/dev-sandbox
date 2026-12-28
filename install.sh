@@ -2,13 +2,13 @@
 # install.sh — install or update dev-sandbox and its example configs. Asks before it
 # changes anything.
 #
-#   curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/install.sh | bash
 #
 #   ./install.sh                from a clone: installs what is in the clone
 #   ./install.sh -n             only show what would change
 #   ./install.sh -y             yes to all questions
 #   ./install.sh NAME ...       only these configs (also if they are up to date), not the script
-#   BRANCH=main ./install.sh    download this branch, tag or commit (without a clone; default: develop)
+#   BRANCH=develop ./install.sh    download this branch, tag or commit (without a clone; default: main)
 #
 # The script goes where "dev-sandbox" is now, else to ~/.local/bin (or set DEV_SANDBOX_BIN).
 #
@@ -200,7 +200,7 @@ main() {
         src="$(cd "$(dirname "$self")" && pwd)"
     fi
     if [[ -z "$src" || ! -f "$src/dev-sandbox.sh" || ! -d "$src/configs" ]]; then
-        local branch="${BRANCH:-develop}"
+        local branch="${BRANCH:-main}"
         TMP=$(mktemp -d)
         trap 'rm -rf "$TMP"' EXIT
         echo "▶ Downloading ${branch} to ${TMP} ..."

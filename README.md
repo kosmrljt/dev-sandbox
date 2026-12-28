@@ -1,6 +1,6 @@
 # dev-sandbox
 
-[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Adevelop)
+[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Amain)
 
 **Run AI coding agents in isolated Podman containers. The agent sees only the folder you start it in, not the rest of your files.**
 
@@ -28,7 +28,7 @@ sudo dnf install podman crun-krun libkrun passt    # only Fedora
 sudo apt install podman crun                       # only Ubuntu 24.04+, Debian
 
 # 2. dev-sandbox (asks before each step, no root)
-curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/install.sh | bash
 ```
 
 Then put your files in one folder and start there, instead of `~/my-project` (your home directory itself is refused):
