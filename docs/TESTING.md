@@ -155,26 +155,15 @@ ssh -p 2228 dev@localhost
 
 ### VS Code Remote SSH
 
-VS Code Remote SSH requires `--no-krun` and an SSH config entry for passwordless connection.
+Works in krun and in a standard container, but not with `--tsi`. The first connection installs the VS Code server in
+the sandbox, again at every new start.
 
-**1. Add SSH config on host** (`~/.ssh/config`):
-
-```
-Host sandbox
-    HostName localhost
-    Port 2228
-    User dev
-    IdentityFile ~/.ssh/id_ed25519
-    StrictHostKeyChecking no
-    UserKnownHostsFile /dev/null
-```
-
-`StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null` prevent host key warnings (keys regenerate between rebuilds).
+**1. Add SSH config on host:** see [SSH and VS Code](CONFIGURATION.md#ssh-and-vs-code).
 
 **2. Start sandbox:**
 
 ```bash
-dev-sandbox --no-krun --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub
+dev-sandbox --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub      # more memory: --ram 8192
 ```
 
 **3. Connect in VS Code:**
@@ -411,22 +400,15 @@ uname -r                        # Same as host kernel
 
 ### krun + passt (automatic)
 
-passt networking is enabled automatically when:
-- SSH is **off** (no port mapping needed)
-- Firewall is active (`--allow` or `--net locked`)
+krun always uses passt networking, also with SSH and with the firewall:
 
 ```bash
-# SSH off → passt
-dev-sandbox --ssh-port 0
+dev-sandbox
 # ▶ Starting krun microVM (passt)
 
-# SSH on, open net → TSI (no passt)
-dev-sandbox --ssh-port 2228
-# ▶ Starting krun microVM
-
-# SSH on + firewall → passt + warning
 dev-sandbox --ssh-port 2228 --net locked
-# ⚠ Firewall requires passt — SSH disabled for this session
+# ▶ Starting krun microVM (passt)
+# from another terminal: ssh -p 2228 dev@localhost works, curl in the sandbox is refused
 ```
 
 ## 11. Active Session Detection
@@ -616,7 +598,7 @@ dev-sandbox --version
 
 ## 22. TSI Override
 
-Force TSI networking even when passt would normally be selected:
+Use TSI networking instead of passt:
 
 ```bash
 dev-sandbox --tsi --ssh-port 0
@@ -809,18 +791,13 @@ dev-sandbox --force              # kill and restart
 
 ### SSH "Connection reset by peer"
 
-Check if krun + passt is active. SSH port mapping doesn't work with passt.
-Use `--no-krun` or `--ssh-port 0`:
-
-```bash
-dev-sandbox --no-krun --ssh-port 2228    # SSH works
-```
+With krun, passt could not open port 22 of the sandbox. dev-sandbox allows it since 2026-12-28; with an
+older script use `--no-krun`.
 
 ### Firewall rules have no effect
 
-krun's TSI networking bypasses nftables. Either:
-- Use `--no-krun` for working firewall
-- Or use `--allow` which automatically enables passt
+krun's TSI networking bypasses nftables. Start without `--tsi`, and check that crun is 1.27.1 or newer: an older one
+ignores passt.
 
 ### "tty: ttyname error"
 

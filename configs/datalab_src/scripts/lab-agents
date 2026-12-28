@@ -7,6 +7,9 @@
 #   lab-agents edit    <name>    your script that runs before every start
 #   lab-agents path    <name>    the real program
 #
+# install_agent [name] is the same command as in other profiles: it updates the installed
+# agents, or installs/updates the named one.
+#
 # HOW: /usr/local/bin/vibe is a link to this script and comes first in PATH.
 #   1. It looks for the real "vibe" in the rest of PATH, and installs it if missing.
 #   2. It runs before(): settings for this agent only, such as the git user.
@@ -107,6 +110,15 @@ selected() {
 
 action="${1:-status}"
 [[ $# -eq 0 ]] || shift
+if [[ "$action" == install_agent ]]; then      # without a name: never install all of them
+    action=update
+    if [[ $# -eq 0 ]]; then
+        have=()
+        for n in $(selected); do ! find_real "$n" >/dev/null || have+=("$n"); done
+        [[ ${#have[@]} -gt 0 ]] || { echo "▶ No agent is installed yet. Start one ($(selected | paste -sd' ')), or: install_agent <name>"; exit 0; }
+        set -- "${have[@]}"
+    fi
+fi
 case "$action" in
     help|-h|--help) usage ;;
     status)

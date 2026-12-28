@@ -329,8 +329,8 @@ PROFILE_agy_VOLUMES=(
 
 PROFILE_research_DESCRIPTION="Research sandbox — untrusted agents"
 PROFILE_research_COLOR="31"             # Red prompt — untrusted
-PROFILE_research_USE_KRUN=true          # VM isolation (SSH off → passt → firewall works)
-PROFILE_research_SSH_PORT=0             # No SSH (enables passt for firewall)
+PROFILE_research_USE_KRUN=true          # VM isolation
+PROFILE_research_SSH_PORT=0             # No SSH
 PROFILE_research_RUN_PRIVOXY=true
 PROFILE_research_NET_MODE="filtered"   # Only the SOCKS proxy is reachable (add more with --allow)
 PROFILE_research_AGENTS=(
@@ -604,7 +604,7 @@ check_prereqs() {
             err "libkrun not found: sudo dnf install libkrun (or use --no-krun)"
             missing=1
         fi
-        # passt: krun networking for --allow / --net locked / sessions without SSH
+        # passt: krun networking (without it only --tsi would work)
         if ! command -v passt &>/dev/null; then
             err "passt not installed: sudo dnf install passt (or use --no-krun)"
             missing=1
@@ -1367,7 +1367,9 @@ do_build() {
     fi
 
     ok "Run with: dev-sandbox -p $1"
-    if pcmd volume exists "$(profile_vol_local "$1")" 2>/dev/null; then
+    local agents=()
+    get_profile_array_ref "$profile" AGENTS agents
+    if [[ -n "${agents[*]}" ]] && pcmd volume exists "$(profile_vol_local "$1")" 2>/dev/null; then
         info "Agent in existing volumes is not updated by a rebuild — run 'install_agent' inside the sandbox"
     fi
 }
@@ -1525,26 +1527,14 @@ do_run() {
         runtime_label="container"
     fi
 
-    # Determine network mode early (needed for passt decision)
-
-    # Enable passt networking for krun when appropriate
-    # passt: proper network stack (nftables works) but SSH port mapping broken
-    # TSI: socket proxying (SSH port mapping works) but bypasses nftables
+    # krun network: passt (a real interface: the firewall works, many connections) unless --tsi
+    # (socket proxying, bypasses nftables)
     if [[ "$use_krun" == "true" ]] && [[ "$TSI_OVERRIDE" != "true" ]]; then
-        if [[ "$ssh_port" == "0" ]] || [[ -z "$ssh_port" ]]; then
-            # No SSH — always use passt (better networking)
-            krun_flags+=(--annotation "krun.use_passt=1")
-            runtime_label="krun microVM (passt)"
-        elif [[ "$effective_net" == "filtered" ]] || [[ "$effective_net" == "locked" ]]; then
-            # SSH + firewall — passt for firewall, SSH port mapping won't work
-            krun_flags+=(--annotation "krun.use_passt=1")
-            runtime_label="krun microVM (passt)"
-            warn "Firewall requires passt — SSH disabled for this session"
-            ssh_port=0
-            warn "Use --no-krun for both SSH and firewall, or connect via VS Code tunnel"
-        else
-            runtime_label="krun microVM (TSI)"
-        fi
+        krun_flags+=(--annotation "krun.use_passt=1")
+        runtime_label="krun microVM (passt)"
+        # passt itself opens the ports in the container's network, without the right to open those
+        # below 1024 (crun issue 2251): allow it from 22 on, for the SSH server
+        [[ "${ssh_port:-0}" == 0 ]] || krun_flags+=(--sysctl net.ipv4.ip_unprivileged_port_start=22)
     elif [[ "$use_krun" == "true" ]] && [[ "$TSI_OVERRIDE" == "true" ]]; then
         runtime_label="krun microVM (TSI, forced)"
     fi
@@ -1703,7 +1693,7 @@ do_run() {
         warn "--privoxy-socks has no effect: Privoxy is off (add --run-privoxy)"
     fi
 
-    # Network mode (effective_net already set above for passt decision)
+    # Network mode (effective_net already set above)
     local cap_flags=()
     if [[ "$effective_net" == "filtered" ]]; then
         local allow_joined
@@ -2314,8 +2304,8 @@ ${GREEN}Profile & Config:${NC}
 ${GREEN}Runtime & Isolation:${NC}
   --krun                  Force krun microVM isolation (default)
   --no-krun               Use standard container (shares host kernel)
-  --tsi                   krun: force TSI networking (for open ports; no firewall)
-                          Ignored in a standard container
+  --tsi                   krun: TSI instead of passt networking, if passt does not work
+                          (no firewall). Ignored in a standard container
   --ram MiB               Memory limit (default: ${DEFAULT_RAM})
   --cpus N                CPU core limit (default: ${DEFAULT_CPUS:-all})
   --force                 Terminate existing session for directory and restart

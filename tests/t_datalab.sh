@@ -113,6 +113,9 @@ contains "lab-agents: not installed yet"   "$(la "$A/scripts/lab-agents")" "not 
 contains "first use installs and starts"   "$(la bot a b)" "real Bot a b"
 la bot >/dev/null
 check    "installed only once"             test "$(wc -l < "$T/home/installs")" = 1
+contains "install_agent: updates the installed one" "$(la "$A/scripts/lab-agents" install_agent 2>&1)" "✓ bot"
+check    "… with its install()"            test "$(wc -l < "$T/home/installs")" = 2
+contains "install_agent is in the sandbox"  "$(cat "$H/entrypoint.sh")" "lab-agents install_agent"
 contains "path: the real program"          "$(la "$A/scripts/lab-agents" path bot)" ".local/bin/bot"
 OWN="$T/home/.local/etc/agents/bot.sh"
 contains "own script created"              "$(cat "$OWN")" 'git_as "Bot"'

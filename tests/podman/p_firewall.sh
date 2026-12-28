@@ -54,15 +54,20 @@ nft flush ruleset 2>/dev/null && echo "flush=done" || echo "flush=denied"
 bash try.sh
 
 # a server inside the sandbox must still work
-python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &
-sleep 1
-curl -s --noproxy '*' -o /dev/null http://127.0.0.1:8000/ && echo "loopback=works"
+python3 -m http.server 8000 --bind 127.0.0.1 >web.log 2>&1 &
+for _ in $(seq 50); do      # it can take a while to start
+    curl -s --noproxy '*' -m 5 -o /dev/null http://127.0.0.1:8000/; rc=$?
+    [ "$rc" -ne 0 ] || { echo "loopback=works"; break; }
+    sleep 0.2
+done
+[ "$rc" -eq 0 ] || echo "loopback: last curl status $rc, server: $(tail -1 web.log)"
 EOF
 )
 contains "dev cannot remove the firewall"         "$out" "flush=denied"
 contains "server 1 refused"                       "$out" "server1=blocked(7)"
 contains "server 2 refused"                       "$out" "server2=blocked(7)"
 contains "loopback works"                         "$out" "loopback=works"
+[[ "$out" == *"loopback=works"* ]] || grep "^loopback" <<< "$out" | sed 's/^/      /'
 
 # Only the firewall setup finds "allowed.test": this getent comes before the real
 # one for root, other programs ask /etc/hosts and DNS as usual.

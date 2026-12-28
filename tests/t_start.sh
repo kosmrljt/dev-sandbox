@@ -31,7 +31,14 @@ for v in 1.27.1 1.28 1.100 2.0 1.27.1.0.0.3-abcd; do
     FAKE_CRUN=$v started "crun $v + --net locked works" --net locked -- true
 done
 contains     "old crun + open network warns"       "$(FAKE_CRUN=1.26 ds -- true)" "no passt support"
-not_contains "old crun + SSH (TSI): no warning"    "$(FAKE_CRUN=1.26 ds --ssh-port 45871 -- true)" "no passt support"
+not_contains "old crun + --tsi: no warning"        "$(FAKE_CRUN=1.26 ds --tsi --ssh-port 45871 -- true)" "no passt support"
+out=$(ds --ssh-port 45871 --allow a.b:443 -- true); args=$(podman_run_args)
+contains "krun: SSH and firewall together, passt"  "$args" "krun.use_passt=1"
+contains "… passt may open port 22"                "$args" "--sysctl net.ipv4.ip_unprivileged_port_start=22"
+contains "… SSH is on"                             "$args" "-p 127.0.0.1:45871:22"
+contains "… firewall is on"                        "$out" "filtered (a.b:443)"
+ds -- true >/dev/null
+not_contains "krun without SSH: no sysctl"         "$(podman_run_args)" "--sysctl"
 FAKE_CRUN=1.26 started "old crun + --no-krun --net locked works" --no-krun --net locked -- true
 FAKE_CRUN_FEATURES=+SECCOMP refused "crun without libkrun refused" "not crun with libkrun" -- true
 printf '#!/bin/sh\necho "runc version 1.3.0"\n' > "$T/bin/runc"; chmod +x "$T/bin/runc"

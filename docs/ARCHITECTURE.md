@@ -84,11 +84,11 @@ A session runs in one of two ways:
 |---|---|---|
 | The strongest isolation | ✓ own kernel | shared kernel |
 | Firewall (`--net locked`, `--allow`) | ✓ | ✓ |
-| SSH into the sandbox | ✓, but [not with the firewall](#krun-networking) | ✓ |
+| [SSH](CONFIGURATION.md#ssh-and-vs-code) into the sandbox, also with the firewall | ✓ | ✓ |
 | A second shell with `dev-sandbox exec` | only with SSH on | ✓ |
 | Camera, USB, GPU, [windows on your desktop](CONFIGURATION.md#windows-and-desktop) | — | ✓ |
-| Open a port of the sandbox on your host | only with [`--tsi`](#krun-networking), without the firewall | ✓ |
-| VS Code Remote SSH | — use `--no-krun` | ✓ |
+| Open a port of the sandbox on your host | ✓ | ✓ |
+| VS Code Remote SSH ([trusted sandbox only](SECURITY.md#vs-code-remote-ssh)) | ✓, not with `--tsi` | ✓ |
 | Memory (`--ram`) | size of the VM | a limit |
 
 A profile sets its own runtime: `vncgui` and `datalab` use a standard container, because they need
@@ -195,46 +195,39 @@ To keep your version, leave the `.new` where it is: the message then does not co
 
 ## krun networking
 
-A standard container has one kind of network, and everything works with it. For a krun VM there are two, **and
-neither can do everything**:
+A krun VM can be connected to the network in two ways. **dev-sandbox uses passt**, which can do everything:
 
-| | passt | TSI |
+| | passt (default) | TSI (`--tsi`) |
 |---|---|---|
 | Firewall (`--allow`, `--net locked`, `--proxy`) | ✓ | — connections bypass it |
-| Many connections at once, such as a browser | ✓ | — they stall |
-| A server in the sandbox: SSH, open ports (`-p`) | — | ✓ |
+| SSH and open ports (`-p`) | ✓ | ✓ |
+| Many connections at once, such as a browser | ✓ | ✓ with libkrun 1.19.8; older versions stalled |
 
-**You do not have to choose: the script does.** It takes passt, unless you need SSH:
+The first lines at start show which one is used: `Starting krun microVM (passt)`.
 
-| You start | Network | |
-|---|---|---|
-| `dev-sandbox` | passt | |
-| with `--allow`, `--net locked` or `--proxy` | passt | |
-| with `--ssh-port 2222` | TSI | no firewall, few connections |
-| with SSH and a firewall | passt | SSH is turned off, with a warning |
-| with `--tsi` | TSI | you force it |
+**Use `--tsi` only if passt does not work**, for example after an update ([below](#krun-limitations)). Together with
+`--allow` or `--net locked` it is refused, because the firewall would do nothing. A standard container ignores it.
 
-The first lines at start show which one is used: `Starting krun microVM (passt)` or `(TSI)`.
-
-**When to use `--tsi`:**
-
-- You want to open a port of the sandbox with `-p`. The script does not notice this by itself, for example:
-  `ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080' dev-sandbox --tsi --config add_args`
-- passt does not work, for example after an update ([below](#krun-limitations)).
-
-Together with `--allow` or `--net locked` it is refused, because the firewall would do nothing. A standard container
-ignores `--tsi`.
-
-**You need more than one of these at the same time?** Use `--no-krun`: a firewall, SSH, ports and many connections
-all work in a standard container, but it shares the kernel with your host.
+**Ports below 1024 in the sandbox:** passt may not open them. dev-sandbox allows it for SSH (port 22). For your own `-p`
+to such a port add the option that lowers the limit ([crun issue](https://github.com/containers/crun/issues/2251)):
+`--sysctl net.ipv4.ip_unprivileged_port_start=80`
 
 How they work:
 
 - **passt** gives the VM its own network interface. The connections go through the kernel of the VM, where the
   firewall is.
 - **TSI** (Transparent Socket Impersonation): the VM has no interface, the host opens every connection for it. So the
-  firewall in the VM never sees them. Many at once can block everything, for example a browser that opens a page with
-  many files.
+  firewall in the VM never sees them.
+
+**Many connections.** Older versions of TSI stalled when a browser opened a page with many files. That was not seen
+again in a test on 2026-12-28 with libkrun 1.19.8, crun 1.31 and Fedora 45. From the sandbox to a server on the host,
+all connections open at the same time:
+
+| | Container | krun + TSI | krun + passt |
+|---|---|---|---|
+| Open 400 connections | 0.10 s | 0.41 s | 0.20 s |
+| then 200 kB over each | 0.13 s | 0.25 s | 0.31 s |
+| 200 connections, 5 MB over each | 0.92 s | 1.21 s | 3.07 s |
 
 ---
 
@@ -244,7 +237,9 @@ How they work:
   `dev-sandbox exec` connects through SSH. Or use tmux in the first terminal.
 - **`start passt` error on Fedora** (seen 2026-10-25): after an update the versions of crun-krun and
   passt may not match. Use `--tsi` or `sudo dnf downgrade passt` until the next update. To test it:
-  `podman run --rm --annotation run.oci.handler=krun --annotation krun.use_passt=1 fedora:44 echo ok`
+  `podman run --rm --userns keep-id --annotation run.oci.handler=krun --annotation krun.use_passt=1 fedora:44 echo ok`
+- **Your own `podman run` with passt needs `--userns keep-id`.** Without it the VM has no route to the network
+  (`mod_route4: -101`, seen 2026-12-28). dev-sandbox always sets it.
 - **Firewall needs crun 1.27.1 or newer.** An older one ignores passt; this is checked at start.
 
 ---

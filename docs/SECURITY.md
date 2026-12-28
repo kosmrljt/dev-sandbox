@@ -79,6 +79,19 @@ If you do not need windows, start with `DL_WAYLAND=off`. For a graphical program
 `vncgui`: its desktop is separate from yours. Do not share the X11 socket of the host: any X11 program can read the
 keyboard and the screen of the others.
 
+### VS Code Remote SSH
+
+VS Code runs partly in the sandbox and partly on your host, and the two parts trust each other. An extension in the
+sandbox can open a terminal on the host and type into it. Microsoft says so on the page of the
+[Remote-SSH extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), and it was
+[shown in practice](https://blog.calif.io/p/vibe-hacking-abusing-developer-trust). An agent in the sandbox can install
+such an extension in `~/.vscode-server`.
+
+Neither krun nor `--net locked` helps, because the way goes through the SSH connection that you opened.
+
+**Mitigation**: Connect VS Code only to a sandbox you trust. For an agent you do not trust, open the project directory in
+VS Code on the host in Restricted Mode, and use the sandbox through its terminal or plain `ssh`.
+
 ### sudo password
 
 - Generated on the host, only hash enters the container

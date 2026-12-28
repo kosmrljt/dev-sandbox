@@ -64,7 +64,7 @@ PROFILE_datalab_COLOR="34"            # blue prompt
 PROFILE_datalab_USE_KRUN=false        # required — pass host GPU/sockets
 PROFILE_datalab_SSH_PORT=0
 # Increase the number after changing datalab_src or the packages below
-PROFILE_datalab_IMAGE_VERSION="11-${LAB_PARTS// /+}"
+PROFILE_datalab_IMAGE_VERSION="12-${LAB_PARTS// /+}"
 # Copied into the image (/opt/ctx) at every build
 PROFILE_datalab_CTX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/datalab_src"
 
@@ -103,6 +103,10 @@ for _part in $LAB_PARTS; do
 done
 
 PROFILE_datalab_AGENTS=()             # not in the image, see LAB_AGENTS
+PROFILE_datalab_ROOT_WRAPPERS=(       # the same command as in other profiles
+    'install_agent|#!/bin/bash
+exec /usr/local/bin/lab-agents install_agent "$@"'
+)
 
 # Logins and settings of the agents (OpenCode keeps its login in ~/.local/share)
 PROFILE_datalab_VOLUMES=(

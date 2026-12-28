@@ -55,4 +55,15 @@ step "End of the session"
 session_stop
 check    "no container is left"                   test -z "$(pm ps -aq --filter label=dev-sandbox-profile=dstest)"
 
+step "SSH and the firewall at the same time"
+WEB=$(free_port)
+python3 -m http.server "$WEB" --directory "$DSTEST_DIR/proj" >/dev/null 2>&1 & SERVER=$!
+trap 'kill $SERVER 2>/dev/null' EXIT
+if session_start --ssh-port "$PORT" --ssh-key "$KEY.pub" --net locked; then
+    check    "dev can log in"                     test "$(remote dev id -un)" = dev
+    check    "the server on the host answers"     curl -s --noproxy '*' -o /dev/null -m 5 "http://127.0.0.1:$WEB/"
+    contains "… but not to the sandbox"           "$(remote dev "curl -s --noproxy '*' -m 5 http://host.containers.internal:$WEB/ >/dev/null; echo rc=\$?")" "rc=7"
+    session_stop
+fi
+
 echo; summary

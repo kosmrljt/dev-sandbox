@@ -15,6 +15,7 @@ looking things up. Why things work this way is in [Architecture](ARCHITECTURE.md
   [same image, other volumes](#same-image-other-volumes-from) · [based on datalab](#one-base-image-your-own-profiles)
 - [Example: a notebook with an agent](#example-a-notebook-with-an-agent)
 - [Connecting to host services](#connecting-to-host-services)
+- [SSH and VS Code](#ssh-and-vs-code)
 - [Rebuilding](#rebuilding)
 - [All settings](#all-settings)
 - [Advanced configs](#advanced-configs)
@@ -166,7 +167,7 @@ Do not write secrets into a config. Forward them from the host with `ENV_PASS`, 
 
 ### Devices and ports
 
-A camera, USB, GPU or an open port needs a standard container instead of krun:
+A camera, USB or GPU needs a standard container instead of krun:
 
 ```bash
 # ~/.dev-sandbox/camera.sh: build once, then start, both with --config camera
@@ -180,8 +181,8 @@ PROFILE_claude_PODMAN_ARGS=(
 )
 ```
 
-- **Only a port, and krun?** Leave out `USE_KRUN=false` and start with `--tsi`. The firewall does not work then, see
-  [krun networking](ARCHITECTURE.md#krun-networking).
+- **Only a port?** Leave out `USE_KRUN=false`, it works in krun too. Below 1024 in the sandbox it needs
+  [one more option](ARCHITECTURE.md#krun-networking).
 - `PODMAN_ARGS` takes any option of `podman run`. For USB devices use `--device /dev/bus/usb`, for a serial
   port `--device /dev/ttyUSB0`.
 - A device must be plugged in before the start, otherwise Podman refuses to start.
@@ -189,7 +190,7 @@ PROFILE_claude_PODMAN_ARGS=(
 - **`Permission denied`** on a serial port: the group may not be enough. Give your user access on the host, after
   every plugging in: `sudo setfacl -m u:$USER:rw /dev/ttyUSB0`.
 - For one session, without a config of your own:
-  `ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080' dev-sandbox --tsi --config add_args`
+  `ADD_PODMAN_ARGS='-p 127.0.0.1:8080:8080' dev-sandbox --config add_args`
 
 [`work.example.sh`](../configs/work.example.sh) has all this ready, and adds only devices that are plugged in.
 
@@ -377,13 +378,52 @@ getent hosts host.containers.internal                  # check that the name wor
 
 With the firewall, allow it: `--allow host.containers.internal:11434`.
 
-The other way, from the host into the sandbox:
+---
+
+## SSH and VS Code
 
 ```bash
-# VS Code Remote SSH
-dev-sandbox --no-krun --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub
-ssh -p 2228 dev@localhost                              # from another terminal
+dev-sandbox --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub
+
+ssh -p 2228 dev@localhost       # from another terminal
 ```
+
+Without `--ssh-key` the password is the one in the line `sudo:` at start. The port is open only on your computer.
+
+**With the firewall:** SSH into the sandbox works, and the sandbox still reaches only what you allow:
+
+```bash
+dev-sandbox --ssh-port 2228 --ssh-key ~/.ssh/id_ed25519.pub --allow api.anthropic.com:443
+```
+
+**VS Code Remote SSH:** add this to `~/.ssh/config` on the host, then in VS Code `Remote-SSH: Connect to Host` →
+`sandbox`:
+
+```
+Host sandbox
+    HostName localhost
+    Port 2228
+    User dev
+    IdentityFile ~/.ssh/id_ed25519
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+```
+
+More memory helps: `--ram 8192`. It also works together with the firewall, even installing extensions, because VS Code
+can download on the host and copy through SSH.
+
+> ⚠️ **VS Code connects the sandbox with your computer.** Code in the sandbox can use this connection to run commands on
+> the host, past the VM and the firewall. Use it only for a sandbox you trust, not for unknown agents or packages. Plain
+> `ssh` does not have this problem. See the [security model](SECURITY.md#vs-code-remote-ssh).
+
+**If the connection fails** (`Connection reset`, or VS Code stops at `open failed`), krun or passt on your system may be
+too old. Tested on 2026-12-28 with Fedora 45, crun 1.31, libkrun 1.19.8. Try in this order:
+
+| Add | SSH | VS Code | Firewall | Isolation |
+|---|---|---|---|---|
+| nothing (default) | ✓ | ✓ | ✓ | VM |
+| `--tsi` | ✓ | — | — | VM |
+| `--no-krun` | ✓ | ✓ | ✓ | container |
 
 For a web server in the sandbox, publish its [port](#devices-and-ports).
 
@@ -572,8 +612,8 @@ dev-sandbox help                      Full help
 --config NAME|PATH      Source a config/profile file (repeatable, or a,b,c;
                         a bare NAME only from ~/.dev-sandbox)
 --krun | --no-krun      Force microVM / standard container
---tsi                   krun: force TSI networking (for open ports; no firewall);
-                        ignored in a standard container
+--tsi                   krun: TSI instead of passt networking, if passt does not work
+                        (no firewall); ignored in a standard container
 --ram MiB | --cpus N    Resource limits
 --force                 Kill an existing session for this directory and restart
 --net open | locked     Network mode
