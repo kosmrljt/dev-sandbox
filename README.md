@@ -1,6 +1,6 @@
 # dev-sandbox
 
-[![release](https://shields.io)](https://github.com) 
+[![version](https://img.shields.io/github/v/tag/kosmrljt/dev-sandbox?sort=semver)](https://github.com/kosmrljt/dev-sandbox/tags)
 [![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Amain)
 
 **Run AI coding agents in isolated Podman containers. The agent sees only the folder you start it in, not the rest of your files.**
