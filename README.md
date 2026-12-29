@@ -125,4 +125,4 @@ or [more packages](docs/CONFIGURATION.md#adding-a-new-profile).
 [![license](https://img.shields.io/github/license/kosmrljt/dev-sandbox)](LICENSE) © Tomaž Košmrlj
 
 Inspired by the [Fedora Magazine article on sandboxing AI agents with microVMs](https://fedoramagazine.org/sandbox-ai-coding-agents-with-microvms-on-fedora-linux/). 
-Built through iterative pair programming with [![Claude](https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=white)](https://claude.com/claude-code) (Anthropic).
+Built through iterative pair programming with Claude (Anthropic).
