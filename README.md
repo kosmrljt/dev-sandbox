@@ -122,6 +122,6 @@ or [more packages](docs/CONFIGURATION.md#adding-a-new-profile).
 
 ## License
 
-MIT © Tomaž Košmrlj
+[![license](https://img.shields.io/github/license/kosmrljt/dev-sandbox)](LICENSE) © Tomaž Košmrlj
 
 Inspired by the [Fedora Magazine article on sandboxing AI agents with microVMs](https://fedoramagazine.org/sandbox-ai-coding-agents-with-microvms-on-fedora-linux/). Built through iterative pair programming with Claude (Anthropic).
