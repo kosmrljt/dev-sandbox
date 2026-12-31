@@ -1,6 +1,6 @@
 # dev-sandbox
 
-[![Build Status](https://github.com)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/WORKFLOW-FILE)
+DEVELOP branch
 [![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Adevelop)
 
 **Run AI coding agents in isolated Podman containers. The agent sees only the folder you start it in, not the rest of your files.**
