@@ -1,17 +1,17 @@
 # dev-sandbox
 
-[![version](https://img.shields.io/github/v/tag/kosmrljt/dev-sandbox?sort=semver)](https://github.com/kosmrljt/dev-sandbox/tags)
-[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Amain)
+[![Build Status](https://github.com)](https://github.com/OWNER/REPOSITORY/actions/workflows/WORKFLOW-FILE)
+
+[![tests](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/kosmrljt/dev-sandbox/actions/workflows/tests.yml?query=branch%3Adevelop)
 
 **Run AI coding agents in isolated Podman containers. The agent sees only the folder you start it in, not the rest of your files.**
 
 One self-contained bash script, with optional configs. No dependencies beyond Podman.
 Developed and used on Fedora 44 and 45, works on other Linux distributions with Podman.
-
 <details>
   <summary>▶️ Watch a short demo (GIF)</summary>
   <br>
-  <img src="https://github.com/kosmrljt/dev-sandbox/blob/main/docs/demo.gif" alt="Demo">
+  <img src="https://github.com/kosmrljt/dev-sandbox/blob/develop/docs/demo.gif" alt="Demo">
 </details>
 
 ## Why
@@ -29,7 +29,7 @@ sudo dnf install podman crun-krun libkrun passt    # only Fedora
 sudo apt install podman crun                       # only Ubuntu 24.04+, Debian
 
 # 2. dev-sandbox (asks before each step, no root)
-curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kosmrljt/dev-sandbox/develop/install.sh | bash
 ```
 
 Then put your files in one folder and start there, instead of `~/my-project` (your home directory itself is refused):
