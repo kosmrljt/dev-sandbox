@@ -12,17 +12,25 @@ fi
 tests=("$@")
 [ ${#tests[@]} -gt 0 ] || tests=(t_*.sh)
 
+log=$(mktemp) || exit 1
+trap 'rm -f "$log"' EXIT
 failed=()
 for t in "${tests[@]}"; do
     [ -f "$t" ] || { echo "No such test: ${t}" >&2; exit 1; }   # "-v" would start a shell
     echo "▶ ${t}"
-    bash "$t" || failed+=("$t")
+    echo "${t}" >> "$log"
+    bash "$t" 2>&1 | tee -a "$log"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || failed+=("$t")
 done
 
+# The last file can be fine when an earlier one was not: say it all once more
+red='' green='' off=''
+[ ! -t 1 ] || { red=$'\e[1;31m' green=$'\e[1;32m' off=$'\e[0m'; }
 echo
 if [ ${#failed[@]} -eq 0 ]; then
-    echo "All ${#tests[@]} test files passed."
+    echo "${green}All ${#tests[@]} test files passed.${off}"
 else
-    echo "Failed: ${failed[*]}"
+    echo "${red}FAILED: $(grep -c '^  [^ ]*✗' "$log") tests in ${#failed[@]} of ${#tests[@]} files${off}"
+    awk '/^t_/ { file = $0 } /^  [^ ]*✗/ { if (file != shown) print file; shown = file; print }' "$log"
     exit 1
 fi

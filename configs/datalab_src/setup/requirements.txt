@@ -1,0 +1,10 @@
+# Python packages of datalab (part "science"). After a change run build.
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+duckdb==2.0.1
+sympy==1.14.0
+matplotlib==3.11.2
+pillow==13.0.0
+opencv-python-headless==5.1.0.95   # without cv2.imshow; 115 MB less than opencv-python
+unicorn==2.1.4
