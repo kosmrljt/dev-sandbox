@@ -26,6 +26,10 @@ contains     "file outside the project loads"              "$out" "MARK: outside
 out=$(PROJ="$T/home" ds --config tools ls)
 contains     "bare name works from the home directory"     "$out" "MARK: trusted config"
 
+# GATE without comp_gate would silently mean open internet
+out=$(GATE_OUT=guard ds -- true)
+contains     "GATE_OUT without comp_gate is refused"       "$out" "need the config comp_gate"
+
 out=$(ds --config local -- true)
 contains     "bare name that exists only in project → not found" "$out" "Config file not found"
 
@@ -39,12 +43,13 @@ out=$(ds --ram 2048 --allow-dns 1.1.1.1 --allow a.b:1 --config=tools -- true)
 contains     "--config after other options loads"          "$out" "MARK: trusted config"
 
 # configs/no_logs.sh: every profile, own ENV of a profile is kept
-cp "$REPO_DIR/configs/no_logs.sh" "$T/home/.dev-sandbox/"
+cp -R "$REPO_DIR/configs/no_logs.sh" "$REPO_DIR/configs/no_logs_src" "$T/home/.dev-sandbox/"
 for p in claude agy vncgui; do
     out=$(ds --config no_logs -p "$p" --no-krun -- true)
     args=$(podman_run_args)
     contains "no_logs, $p: host blocked"  "$args" "--add-host play.googleapis.com:255.255.255.255"
     contains "no_logs, $p: opt-out set"   "$args" "-e DISABLE_TELEMETRY=1"
+    contains "no_logs, $p: Codex"         "$args" "no_logs_src/codex.toml:/etc/codex/config.toml:ro"
 done
 contains     "no_logs keeps the profile's ENV"             "$args" "-e DISPLAY=:1"
 

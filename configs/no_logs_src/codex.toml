@@ -1,0 +1,10 @@
+# Codex has no variables to switch these off. no_logs.sh puts this file into the sandbox as
+# /etc/codex/config.toml. What you set yourself in ~/.codex/config.toml comes before it.
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[otel]
+metrics_exporter = "none"

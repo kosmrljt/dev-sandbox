@@ -354,6 +354,65 @@ Fedora packages for all of them, put `PROFILE_datalab_DNF+=(…)` in a small con
 
 ---
 
+### Add your own agent or service to datalab
+
+`datalab.sh` starts with a table of what you can change and where. You can add an agent or a program in the background
+without changing it, and without a build. Put one file into your own directory next to it:
+
+```
+~/.dev-sandbox/
+    datalab.sh             options and packages
+    datalab_src/           the files of datalab, replaced as a whole by an update
+        root_startup.sh    and others: the name is the setting that runs it, here ROOT_STARTUP
+        agents/            claude.sh, vibe.sh ...        copy claude.sh for a new agent
+        services/          jl.sh, chrome.sh ...          copy example.sh for a new service
+        setup/parts/       jupyter.sh, browser.sh ...    the parts in LAB_PARTS
+    datalab_own/           yours, an update never touches it
+        agents/
+        services/
+```
+
+**A service.** The name of the file is the command:
+
+```bash
+cd ~/.dev-sandbox && mkdir -p datalab_own/services datalab_own/agents
+cp datalab_src/services/example.sh datalab_own/services/web.sh      # then change run() in it
+dev-sandbox --config datalab
+
+# in the sandbox
+web             # starts it in the background and prints the address
+web log -f
+web stop
+```
+
+**An agent** needs three things: which directories must stay, how to install it, and what to set before it starts. This is how
+`codex` is done:
+
+```bash
+# datalab_own/agents/NAME.sh, then in the sandbox: NAME
+DIRS=(.codex)
+install() { npm install -g --prefix "$HOME/.local" @openai/codex@latest; }
+before()  { git_as "Codex"; }
+```
+
+It is installed when you start it for the first time. A file with the same name as in `datalab_src/` is used instead of
+it, so you can also change `jl` or `chrome` in this way. The sandbox sees `datalab_own/` read-only.
+
+- `DIRS` is read on your computer at every start, so read the file of somebody else before you use it.
+- In a profile on top, such as `work.sh`, add the agent to `LAB_AGENTS` and its directory to `PROFILE_work_VOLUMES`.
+
+**When something does not work**, look at the step where it goes wrong:
+
+| Problem | Look at |
+|---|---|
+| a port, device or volume is missing | `dev-sandbox --config datalab info`, on the host: everything that the options turned into |
+| the command does not exist | `ls -l /usr/local/bin /etc/bgrun`: is the file in `datalab_own/`, and did you start again? |
+| a service does not start | `web log` |
+| an agent does not install | `lab-agents install NAME`: shows the error |
+| still not clear | `bash -x ~/.local/bin/dev-sandbox --config datalab info 2>&1 \| less`: every step on the host |
+
+---
+
 ## Example: a notebook with an agent
 
 The notebook is in the browser on your host, and the agent works in the same notebook. The Jupyter MCP server,

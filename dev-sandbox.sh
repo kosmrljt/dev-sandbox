@@ -1534,6 +1534,11 @@ do_run() {
     local profile_net
     profile_net=$(get_profile_var "$profile" NET_MODE)
     local effective_net="${NET_MODE:-${profile_net:-open}}"
+    # Without comp_gate they would do nothing, and the internet would be open
+    if [[ -n "${GATE:-}${GATE_OUT:-}" ]] && ! declare -F _gate_pre >/dev/null; then
+        err "GATE and GATE_OUT need the config comp_gate: add  --config comp_gate"
+        exit 1
+    fi
 
     local profile_ram
     profile_ram=$(get_profile_var "$profile" RAM)
@@ -2160,6 +2165,15 @@ do_profiles() {
 #  INTERNAL — Info (show profile settings)
 # ═══════════════════════════════════════════════════════════════════════
 
+# API_KEY=abc → API_KEY=(hidden), everything else as it is
+hide_secret() {
+    if [[ "${1^^}" =~ ^(--ENV=|-E)?[A-Z0-9_]*(KEY|TOKEN|SECRET|PASS)[A-Z0-9_]*= ]]; then
+        printf '%s(hidden)\n' "${1:0:${#BASH_REMATCH[0]}}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
 do_info() {
     local profile="$1"
     local desc
@@ -2195,6 +2209,25 @@ do_info() {
     for v in "${vols[@]}"; do
         [[ -n "$v" ]] && echo "  ${v%@*} → $(profile_vol "$profile" "$v")"
     done
+    echo ""
+
+    echo "Environment:"
+    local envs=() e
+    get_profile_array_ref "$profile" ENV envs
+    for e in "${envs[@]}"; do
+        [[ -z "$e" ]] || echo "  $(hide_secret "$e")"
+    done
+    echo ""
+
+    echo "Podman options:"
+    local pargs=() line="" p
+    get_profile_array_ref "$profile" PODMAN_ARGS pargs
+    for p in "${pargs[@]}"; do
+        # every option on its own line, together with its value
+        if [[ "$p" == -* && -n "$line" ]]; then echo "  ${line}"; line=""; fi
+        line+="${line:+ }$(hide_secret "$p")"
+    done
+    [[ -z "$line" ]] || echo "  ${line}"
     echo ""
 
     echo "Agents:"

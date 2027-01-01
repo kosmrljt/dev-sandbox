@@ -6,16 +6,16 @@
 #   lab-mcp on  jupyter            the open notebook   (start JupyterLab with: jl)
 #   lab-mcp on  serena             search and edit code by symbols
 #   lab-mcp off browser
-#   lab-mcp on  browser -a agy     only for one agent: claude, agy, opencode, vibe
+#   lab-mcp on  browser -a agy     only for one agent: claude, agy, codex, opencode, vibe
 #
 # Applies to:  claude               this project
-#              agy, opencode, vibe  all projects of this dev-sandbox profile
+#              agy, codex, opencode, vibe  all projects of this dev-sandbox profile
 # Nothing is written into the project. It takes effect when the agent is started
 # the next time. The agent itself starts the server, with: lab-mcp run <server>
 set -euo pipefail
 
 SERVERS=(browser jupyter serena)
-AGENTS=(claude agy opencode vibe)
+AGENTS=(claude agy codex opencode vibe)
 
 usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; }
 die() { echo "✗ $*" >&2; exit 1; }
@@ -75,6 +75,13 @@ agent() {
                 off) claude mcp remove --scope local "$name" >/dev/null 2>&1 || true ;;
                 on)  agent claude off "$3"
                      claude mcp add --scope local "$name" -- "${cmd[@]}" >/dev/null ;;
+            esac
+            return ;;
+        codex)
+            case "$2" in
+                get) codex mcp get "$name" >/dev/null 2>&1 ;;
+                off) codex mcp remove "$name" >/dev/null 2>&1 || true ;;
+                on)  codex mcp add "$name" -- "${cmd[@]}" >/dev/null ;;
             esac
             return ;;
         vibe)

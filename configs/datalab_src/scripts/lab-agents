@@ -18,15 +18,21 @@
 # YOUR SCRIPT: ~/.local/etc/agents/<name>.sh, created at the first use. It belongs to
 # you (dev), stays in the volume of the profile and is never overwritten; delete it to
 # get the default back. It can also contain its own install().
-# The defaults are in datalab_src/agents/<name>.sh.
+# The defaults are in datalab_src/agents/<name>.sh; your own agents in datalab_own/agents/.
 # If a profile shares ~/.local with another one (.local@datalab), it has its own script:
 # <name>-<profile>.sh, a copy of <name>.sh at first. Same names as for the git config.
 set -euo pipefail
 
 SELF=$(readlink -f "$0")
 AGENTS_DIR="$(dirname "$SELF")/../agents"
-OWN_DIR="$HOME/.local/etc/agents"
-own_script() { echo "$OWN_DIR/$1${SANDBOX_LOCAL_SUFFIX:-}.sh"; }
+OWN_DIR="${LAB_OWN:-/opt/own}/agents"        # datalab_own/agents on the host
+PROFILE_DIR="$HOME/.local/etc/agents"
+agent_file() {   # NAME → its file, yours before the one of datalab
+    local f
+    for f in "$OWN_DIR/$1.sh" "$AGENTS_DIR/$1.sh"; do [[ ! -f "$f" ]] || { echo "$f"; return 0; }; done
+    return 1
+}
+profile_script() { echo "$PROFILE_DIR/$1${SANDBOX_LOCAL_SUFFIX:-}.sh"; }
 
 usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$SELF"; }
 die() { echo "✗ $*" >&2; exit 1; }
@@ -52,20 +58,23 @@ git_as() {   # NAME [EMAIL]
 
 load() {   # NAME
     AGENT=$1
-    [[ "$AGENT" =~ ^[a-z0-9_-]+$ && -f "$AGENTS_DIR/$AGENT.sh" ]] || die "unknown agent '$AGENT'"
+    local file=""
+    [[ ! "$AGENT" =~ ^[A-Za-z0-9._-]+$ ]] || file=$(agent_file "$AGENT") || true
+    [[ -n "$file" ]] || die "unknown agent '$AGENT'"
     before() { :; }
     # shellcheck disable=SC1090
-    source "$AGENTS_DIR/$AGENT.sh"
-    local own; own=$(own_script "$AGENT")
-    mkdir -p "$OWN_DIR"
-    if [[ ! -e "$own" && -f "$OWN_DIR/$AGENT.sh" ]]; then
-        cp "$OWN_DIR/$AGENT.sh" "$own"
+    source "$file"
+    local own; own=$(profile_script "$AGENT")
+    mkdir -p "$PROFILE_DIR"
+    if [[ ! -e "$own" && -f "$PROFILE_DIR/$AGENT.sh" ]]; then
+        cp "$PROFILE_DIR/$AGENT.sh" "$own"
     elif [[ ! -e "$own" ]]; then
         {
             echo "# Runs before every start of $AGENT, in bash. Yours to change (help: lab-agents help)."
             echo "#   git_as \"Name\" [email]    author of the commits of this agent"
             echo "#   export NAME=value        environment of this agent only"
-            declare -f before
+            echo "# Without a before() here, the one of the agent is used:"
+            declare -f before | sed 's/^/#/'
         } > "$own"
     fi
     # an error in your script must not keep the agent from starting
@@ -102,8 +111,7 @@ fi
 # The selected agents are those with a link next to them in PATH
 selected() {
     local f n
-    for f in "$AGENTS_DIR"/*.sh; do
-        n=$(basename "$f" .sh)
+    for n in $(for f in "$AGENTS_DIR"/*.sh "$OWN_DIR"/*.sh; do [[ ! -f "$f" ]] || basename "$f" .sh; done | sort -u); do
         [[ "$(readlink -f "$(command -v "$n" || true)")" != "$SELF" ]] || echo "$n"
     done
 }
@@ -123,7 +131,7 @@ case "$action" in
     help|-h|--help) usage ;;
     status)
         for n in $(selected); do printf '%-10s %s\n' "$n" "$(find_real "$n" || echo "not installed (at first use)")"; done ;;
-    edit) load "${1:?name is missing}"; exec "${EDITOR:-vi}" "$(own_script "$1")" ;;
+    edit) load "${1:?name is missing}"; exec "${EDITOR:-vi}" "$(profile_script "$1")" ;;
     path) find_real "${1:?name is missing}" ;;
     install|update)
         [[ $# -gt 0 ]] || mapfile -t all < <(selected)
