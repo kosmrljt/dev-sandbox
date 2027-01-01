@@ -106,6 +106,7 @@ or [more packages](docs/CONFIGURATION.md#adding-a-new-profile).
 - The agent can read everything in your project, also passwords in `.env` files.
 - What the agent writes can run on your host later, when you build the project or use git there. Run it in the
   sandbox, or [review it first](docs/SECURITY.md#what-the-agent-writes-can-later-run-on-your-host).
+  
 
 ## Related
 
